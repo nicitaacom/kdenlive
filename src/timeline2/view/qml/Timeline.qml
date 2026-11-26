@@ -43,6 +43,25 @@ Rectangle {
     property int trimmingOffset: 0
     property int trimmingClickFrame: -1
 
+    HoverHandler {
+        id: timecodeHover
+        acceptedDevices: PointerDevice.Mouse
+    }
+
+    ToolTip {
+        id: cursorTimecodeToolTip
+        parent: root
+        visible: timecodeHover.hovered && root.timeline.fullDuration > 0 && timecodeHover.point.position.x >= root.headerWidth && !root.dragInProgress
+                 && !root.isPanning
+        delay: 400
+        timeout: 0
+        x: Math.min(root.width - width - 8, timecodeHover.point.position.x + 12)
+        y: Math.min(root.height - height - 8, timecodeHover.point.position.y + 12)
+        text: {
+            const frame = Math.round((scrollView.contentX + timecodeHover.point.position.x - root.headerWidth) / root.timeScale)
+            return root.timeline.timecode(Math.max(0, Math.min(frame, root.timeline.fullDuration - 1)))
+        }
+    }
 
     function screenForGlobalPos(globalPos) {
         const screens = Application.screens

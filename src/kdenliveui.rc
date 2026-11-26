@@ -1,6 +1,6 @@
 <?xml version="1.0"?>
 <!DOCTYPE kpartgui SYSTEM "kpartgui.dtd">
-<kpartgui name="kdenlive" version="251" translationDomain="kdenlive">
+<kpartgui name="kdenlive" version="254" translationDomain="kdenlive">
   <MenuBar>
     <Menu name="file">
       <Action name="file_new"/>
@@ -48,6 +48,7 @@
       <Action name="save_layout"/>
       <Action name="manage_layout"/>
       <Action name="show_titlebars"/>
+      <Action name="dock_floating_panels"/>
       <Separator/>
       <ActionList name="dock_actions"/>
     </Menu>
@@ -140,10 +141,13 @@
       </Menu>
       <Action name="group_clip"/>
       <Action name="ungroup_clip"/>
-      <Action name="save_selection"/>
-      <Action name="send_library"/>
-      <Action name="send_sequence"/>
-      <Action name="copy_to_sequence"/>
+      <Menu name="selection_export">
+        <text>Save or Create from Selection</text>
+        <Action name="save_selection"/>
+        <Action name="send_library"/>
+        <Action name="send_sequence"/>
+        <Action name="copy_to_sequence"/>
+      </Menu>
       <Separator/>
       <Menu name="keyboard_insert">
         <text>Insertion</text>
@@ -212,17 +216,24 @@
         <Action name="set_render_timeline_zone"/>
         <Action name="unset_render_timeline_zone"/>
         <Action name="clear_render_timeline_zone"/>
+        <Separator/>
+        <Action name="ram_preview_zone"/>
+        <Action name="clear_ram_preview"/>
+        <Action name="set_ram_preview_limit"/>
       </Menu>
       <Action name="disable_timeline_effects"/>
       <Separator/>
-      <Action name="show_video_thumbs"/>
-      <Action name="show_audio_thumbs"/>
-      <Action name="show_markers"/>
       <Action name="snap"/>
-      <Separator/>
-      <Action name="view_zoom_in"/>
-      <Action name="view_zoom_out"/>
-      <Action name="zoom_fit"/>
+      <Menu name="timeline_display">
+        <text>Timeline Display</text>
+        <Action name="show_video_thumbs"/>
+        <Action name="show_audio_thumbs"/>
+        <Action name="show_markers"/>
+        <Separator/>
+        <Action name="view_zoom_in"/>
+        <Action name="view_zoom_out"/>
+        <Action name="zoom_fit"/>
+      </Menu>
     </Menu>
     <Menu name="tool">
       <text>Tool</text>

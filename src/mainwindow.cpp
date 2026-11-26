@@ -72,6 +72,7 @@ SPDX-License-Identifier: GPL-3.0-only OR LicenseRef-KDE-Accepted-GPL
 #include "timeline2/view/timelinetabs.hpp"
 #include "timeline2/view/timelinewidget.h"
 #include "utils/uidensitystyle.h"
+#include "utils/rampreviewmemory.h"
 #include "titler/titlewidget.h"
 #include "transitions/transitionlist/view/transitionlistwidget.hpp"
 #include "transitions/transitionsrepository.hpp"
@@ -176,6 +177,9 @@ MainWindow::MainWindow(QWidget *parent)
     kdenliveCategoryMap.insert(QStringLiteral("bintags"), category);
     auto flags = KDDockWidgets::Config::self().flags();
     flags |= KDDockWidgets::Config::Flag_HideTitleBarWhenTabsVisible;
+    flags |= KDDockWidgets::Config::Flag_AlwaysTitleBarWhenFloating;
+    flags |= KDDockWidgets::Config::Flag_AlwaysShowTabs;
+    flags |= KDDockWidgets::Config::Flag_ShowButtonsOnTabBarIfTitleBarHidden;
     flags |= KDDockWidgets::Config::Flag_AllowReorderTabs;
     flags |= KDDockWidgets::Config::Flag_TitleBarShowAutoHide;
 
@@ -184,7 +188,8 @@ MainWindow::MainWindow(QWidget *parent)
 
     // Increase the separator size, just for demo
     KDDockWidgets::Config::self().setViewFactory(new CustomWidgetFactory());
-    // Edge-sized drop targets let the Effects panel dock at narrow targets.
+    // Edge-sized drop targets make it possible to dock directly where a panel
+    // should go, including the narrow space immediately above the timeline.
     KDDockWidgets::Core::ViewFactory::s_dropIndicatorType = KDDockWidgets::DropIndicatorType::Segmented;
     KDDockWidgets::Config::self().setLayoutSpacing(0); // SeparatorThickness(3);
     if (KdenliveSettings::tabposition() == 1) {
@@ -565,6 +570,15 @@ void MainWindow::init()
         Q_EMIT pCore->hideBars(!checked);
     });
     connect(pCore.get(), &Core::switchTitleBars, this, [switchAction]() { switchAction->trigger(); });
+
+    auto *dockFloatingPanels = new KActionMenu(i18n("Dock Floating Panels"), this);
+    dockFloatingPanels->menu()->setObjectName(QStringLiteral("dockFloatingPanelsMenu"));
+    dockFloatingPanels->menu()->addAction(i18n("No Floating Panels"))->setEnabled(false);
+    addAction(QStringLiteral("dock_floating_panels"), dockFloatingPanels, QKeySequence(Qt::ALT | Qt::SHIFT | Qt::Key_D));
+    dockFloatingPanels->setShortcutContext(Qt::ApplicationShortcut);
+    QWidget::addAction(dockFloatingPanels);
+    connect(dockFloatingPanels, &QAction::triggered, this, [dockFloatingPanels]() { dockFloatingPanels->menu()->popup(QCursor::pos()); });
+    connect(dockFloatingPanels->menu(), &QMenu::aboutToShow, this, [this, dockFloatingPanels]() { populateFloatingDockMenu(dockFloatingPanels->menu()); });
 
     QAction *stylesAction = KStyleManager::createConfigureAction(this);
     // stylesAction->menu() is only available on non KDE platform
@@ -1039,6 +1053,7 @@ void MainWindow::init()
 
 void MainWindow::finishUiSetup()
 {
+    m_floatingDockWindows = new FloatingDockWindows(this);
     pCore->restoreLayout();
     Q_EMIT pCore->closeSplash();
     setAutoSaveSettings();
@@ -1179,7 +1194,7 @@ MainWindow::~MainWindow()
 bool MainWindow::queryClose()
 {
     // WARNING: According to KMainWindow::queryClose documentation we are not supposed to close the document here?
-    KDDockWidgets::LayoutSaver dockLayout(KDDockWidgets::RestoreOption_AbsoluteFloatingDockWindows);
+    const QByteArray dockLayout = serializeDockLayout(KDDockWidgets::RestoreOption_AbsoluteFloatingDockWindows);
     KdenliveSettings::setCompactMonitorLayout(m_projectMonitor->compactPresentation());
     // setAutoSaveSettings(QStringLiteral("MainWindow"), false);
     if (!pCore->projectManager()->closeCurrentDocument(true, true)) {
@@ -1200,7 +1215,7 @@ bool MainWindow::queryClose()
             }
         }
     }
-    KdenliveSettings::setKdockLayout(QString(dockLayout.serializeLayout()));
+    KdenliveSettings::setKdockLayout(QString::fromUtf8(dockLayout));
     saveOptions();
     m_windowClosing = true;
     return true;
@@ -1227,32 +1242,13 @@ void MainWindow::saveProperties(KConfigGroup &config)
 }
 
 namespace {
-qint64 availablePhysicalMemoryBytes()
-{
-#if defined(Q_OS_LINUX)
-    QFile memoryInfo(QStringLiteral("/proc/meminfo"));
-    if (memoryInfo.open(QIODevice::ReadOnly)) {
-        const QList<QByteArray> lines = memoryInfo.readAll().split('\n');
-        for (const QByteArray &line : lines) {
-            if (line.startsWith("MemAvailable:")) {
-                const QList<QByteArray> parts = line.mid(int(sizeof("MemAvailable:") - 1)).trimmed().split(' ');
-                if (!parts.isEmpty()) {
-                    return parts.first().toLongLong() * 1024;
-                }
-            }
-        }
-    }
-#endif
-    return 0;
-}
-
 QString memoryAmount(qint64 bytes)
 {
     const double gigabytes = double(bytes) / (1024.0 * 1024.0 * 1024.0);
     if (gigabytes >= 1.0) {
-        return QString::number(gigabytes, 'f', 1) + QStringLiteral(" GB");
+        return i18n("%1 GiB", QLocale().toString(gigabytes, 'f', 1));
     }
-    return QString::number(bytes / (1024 * 1024)) + QStringLiteral(" MiB");
+    return i18n("%1 MiB", bytes / RamPreviewMemory::MiB);
 }
 }
 
@@ -1261,23 +1257,45 @@ void MainWindow::updateRamPreviewNotice()
     if (!m_ramStatusLabel) {
         return;
     }
-    const qint64 available = availablePhysicalMemoryBytes();
-    const int limitMB = KdenliveSettings::ramPreviewLimitMB();
-    if (available <= 0 || limitMB <= 0) {
-        m_ramStatusLabel->clear();
+    const auto memory = RamPreviewMemory::read(qint64(KdenliveSettings::ramPreviewLimitMB()) * RamPreviewMemory::MiB);
+    m_ramStatusLabel->setText(i18n("%1 available · limit %2", memoryAmount(memory.available()), memoryAmount(memory.limit)));
+    m_ramStatusLabel->setToolTip(i18n("Available RAM: %1 · Shared memory: %2 · System reserve: %3",
+                                    memoryAmount(memory.availableRam), memoryAmount(memory.sharedMemory), memoryAmount(RamPreviewMemory::systemReserve)));
+}
+
+void MainWindow::updateRamPreviewProgress()
+{
+    if (!m_ramProgressLabel) {
         return;
     }
-    const qint64 limitBytes = qint64(limitMB) * 1024 * 1024;
-    const QString text = i18n("%1 free · preview limit %2", memoryAmount(available), memoryAmount(limitBytes));
-    if (m_ramStatusLabel->text() != text) {
-        m_ramStatusLabel->setText(text);
+    auto *timeline = getCurrentTimeline();
+    const int progress = timeline ? timeline->controller()->ramPreviewProgress() : -1;
+    if (progress >= 0) {
+        m_ramNoticeTimer->stop();
+        m_ramWarningIcon->hide();
+        m_ramProgressLabel->setMinimumWidth(m_ramProgressLabel->fontMetrics().horizontalAdvance(i18n("Rendering RAM preview · %1%", 100)));
+        m_ramProgressLabel->setText(i18n("Rendering RAM preview · %1%", progress));
+        if (m_ramProgressLabel->isHidden() || progress == 0) {
+            m_ramProgressLabel->show();
+            updateRamPreviewNotice();
+        }
+    } else if (!m_ramNoticeTimer->isActive()) {
+        m_ramWarningIcon->hide();
+        m_ramProgressLabel->hide();
     }
-    const bool shortMemory = available < limitBytes;
-    const QString color = shortMemory ? QStringLiteral("palette(highlight)") : QStringLiteral("palette(window-text)");
-    const QString style = QStringLiteral("QLabel { color: %1; }").arg(color);
-    if (m_ramStatusLabel->styleSheet() != style) {
-        m_ramStatusLabel->setStyleSheet(style);
+}
+
+void MainWindow::showRamPreviewNotice(const QString &message, bool warning)
+{
+    updateRamPreviewNotice();
+    m_ramProgressLabel->setText(message);
+    m_ramProgressLabel->setMinimumWidth(m_ramProgressLabel->sizeHint().width());
+    m_ramProgressLabel->show();
+    if (warning) {
+        m_ramWarningIcon->setPixmap(QIcon::fromTheme(QStringLiteral("dialog-warning")).pixmap(style()->pixelMetric(QStyle::PM_SmallIconSize)));
     }
+    m_ramWarningIcon->setVisible(warning);
+    m_ramNoticeTimer->start();
 }
 
 void MainWindow::hidePreviewChromeToolbars()
@@ -1855,14 +1873,24 @@ void MainWindow::setupActions()
     int small = style()->pixelMetric(QStyle::PM_SmallIconSize);
     statusBar()->setMaximumHeight(2 * small);
     m_messageLabel = new StatusBarMessageLabel(this);
-    m_messageLabel->setSizePolicy(QSizePolicy::MinimumExpanding, QSizePolicy::MinimumExpanding);
+    m_messageLabel->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
     m_ramStatusLabel = new QLabel(this);
     m_ramStatusLabel->setFont(QFontDatabase::systemFont(QFontDatabase::SmallestReadableFont));
-    m_ramStatusLabel->setToolTip(i18n("Free memory, and the RAM preview limit. Change the limit from Timeline → Set RAM Preview Limit, or Settings → Configure Kdenlive → Timeline."));
+    m_ramProgressLabel = new QLabel(this);
+    m_ramProgressLabel->setFont(m_ramStatusLabel->font());
+    m_ramProgressLabel->hide();
+    m_ramWarningIcon = new QLabel(this);
+    m_ramWarningIcon->hide();
+    m_ramNoticeTimer = new QTimer(this);
+    m_ramNoticeTimer->setInterval(6000);
+    m_ramNoticeTimer->setSingleShot(true);
+    connect(m_ramNoticeTimer, &QTimer::timeout, this, &MainWindow::updateRamPreviewProgress);
     connect(this, &MainWindow::displayMessage, m_messageLabel, &StatusBarMessageLabel::setMessage);
     connect(this, &MainWindow::displaySelectionMessage, m_messageLabel, &StatusBarMessageLabel::setSelectionMessage);
     connect(this, &MainWindow::displayProgressMessage, m_messageLabel, &StatusBarMessageLabel::setProgressMessage);
     statusBar()->addWidget(m_messageLabel, 10);
+    statusBar()->addPermanentWidget(m_ramWarningIcon);
+    statusBar()->addPermanentWidget(m_ramProgressLabel);
     statusBar()->addPermanentWidget(m_ramStatusLabel);
     statusBar()->addPermanentWidget(toolbar);
     auto *ramNoticeTimer = new QTimer(this);
@@ -3248,8 +3276,11 @@ void MainWindow::slotRestart(bool clean)
 
 void MainWindow::cleanRestart(bool clean, bool forceQuit)
 {
+    const int previousExitCode = m_exitCode;
     m_exitCode = clean ? EXIT_CLEAN_RESTART : EXIT_RESTART;
-    QApplication::closeAllWindows();
+    if (!close() && !forceQuit) {
+        m_exitCode = previousExitCode;
+    }
     if (forceQuit) {
         // qApp->quit();
         qApp->exit(m_exitCode);
@@ -3261,8 +3292,10 @@ void MainWindow::closeEvent(QCloseEvent *event)
     qDebug() << ":::: CLOSE EVENT REQUESTED....";
     KXmlGuiWindow::closeEvent(event);
     if (event->isAccepted()) {
+        if (m_floatingDockWindows) {
+            m_floatingDockWindows->hideForShutdown();
+        }
         QApplication::exit(m_exitCode);
-        return;
     }
 }
 
@@ -3791,6 +3824,7 @@ void MainWindow::slotSetRamPreviewLimit()
     const int limit = QInputDialog::getInt(this, i18n("RAM Preview Limit"), i18n("Maximum preview cache (MiB):"), current, 16, 32768, 64, &accepted);
     if (accepted) {
         KdenliveSettings::setRamPreviewLimitMB(limit);
+        updateRamPreviewNotice();
     }
 }
 
@@ -4695,6 +4729,65 @@ void MainWindow::updateDockMenu()
     loadDockActions();
 }
 
+void MainWindow::populateFloatingDockMenu(QMenu *menu)
+{
+    menu->clear();
+    QStringList names;
+    QList<QPair<QString, QString>> panels;
+    for (const auto *dock : KDDockWidgets::DockRegistry::self()->dockwidgets()) {
+        if (dock->isOpen() && dock->floatingWindow() && m_dockPlacements.contains(dock->uniqueName())
+            && !dock->options().testFlag(KDDockWidgets::DockWidgetOption_NotDockable)) {
+            names << dock->uniqueName();
+            panels.emplaceBack(dock->title(), dock->uniqueName());
+        }
+    }
+    if (panels.isEmpty()) {
+        menu->addAction(i18n("No Floating Panels"))->setEnabled(false);
+        return;
+    }
+    menu->addAction(i18n("Dock All"), this, [this, names]() {
+        for (const QString &name : names) {
+            dockFloatingPanel(name);
+        }
+    });
+    menu->addSeparator();
+    const QCollator order;
+    std::stable_sort(panels.begin(), panels.end(), [&order](const auto &a, const auto &b) { return order(a.first, b.first); });
+    for (const auto &[title, name] : std::as_const(panels)) {
+        menu->addAction(title, this, [this, name]() { dockFloatingPanel(name); });
+    }
+}
+
+void MainWindow::dockFloatingPanel(const QString &name)
+{
+    auto *dock = KDDockWidgets::DockRegistry::self()->dockByName(name);
+    const auto placement = m_dockPlacements.constFind(name);
+    if (!dock || !dock->isOpen() || !dock->floatingWindow() || placement == m_dockPlacements.cend()
+        || dock->options().testFlag(KDDockWidgets::DockWidgetOption_NotDockable)) {
+        return;
+    }
+    if (dock->isFloating() && dock->hasPreviousDockedLocation()) {
+        dock->setFloating(false);
+    }
+    if (!dock->isInMainWindow()) {
+        auto *view = qobject_cast<KDDockWidgets::QtWidgets::DockWidget *>(KDDockWidgets::QtCommon::View_qt::asQWidget(dock));
+        auto *anchor = placement->anchor.data();
+        if (anchor && (!anchor->isOpen() || !anchor->asDockWidgetController()->isInMainWindow() || anchor->asDockWidgetController()->isInSideBar())) {
+            anchor = nullptr;
+        }
+        if (placement->area == KDDockWidgets::Location_None && anchor) {
+            anchor->addDockWidgetAsTab(view, placement->preferredSize);
+        } else {
+            const auto area = placement->area == KDDockWidgets::Location_None ? KDDockWidgets::Location_OnRight : placement->area;
+            mainDockWindow->addDockWidget(view, area, anchor, placement->preferredSize);
+        }
+    }
+    dock->setAsCurrentTab();
+    if (!KdenliveSettings::showtitlebars()) {
+        Q_EMIT pCore->hideBars(true);
+    }
+}
+
 QList<QAction *> MainWindow::getExtraActions(const QString &name)
 {
     if (!kdenliveCategoryMap.contains(name)) {
@@ -4995,6 +5088,7 @@ KDDockWidgets::QtWidgets::DockWidget *MainWindow::addDock(const QString &title, 
     dock->setTitle(title);
     dock->setWidget(widget);
     dock->setObjectName(objectName);
+    m_dockPlacements.insert(objectName, {area, otherDockWidget, preferredSize});
     dock->toggleAction()->setData(QStringLiteral("%1#%2").arg(title, objectName));
     if (area == KDDockWidgets::Location_None) {
         // Add widget as tab
@@ -5683,6 +5777,7 @@ void MainWindow::slotRemoveBinDock(const QString &name)
         ix++;
     }
     if (toDelete) {
+        m_dockPlacements.remove(name);
         toDelete->deleteLater();
     }
     if (!m_windowClosing) {
@@ -6047,7 +6142,12 @@ void MainWindow::connectTimeline()
     getCurrentTimeline()->controller()->clipActions = kdenliveCategoryMap.value(QStringLiteral("timelineselection"))->actions();
     connect(getCurrentTimeline()->controller(), &TimelineController::durationChanged, pCore->projectManager(), &ProjectManager::adjustProjectDuration);
     connect(pCore.get(), &Core::processDragEnd, getCurrentTimeline(), &TimelineWidget::endDrag);
-    pCore->monitorManager()->activateMonitor(Kdenlive::ProjectMonitor);
+    auto *monitors = pCore->monitorManager();
+    if (!monitors->projectMonitorVisible() && monitors->clipMonitorVisible()) {
+        monitors->activateMonitor(Kdenlive::ClipMonitor, false);
+    } else {
+        monitors->activateMonitor(Kdenlive::ProjectMonitor);
+    }
 
     KdenliveDoc *project = pCore->currentDoc();
     QSignalBlocker blocker(m_zoomSlider);
@@ -6065,7 +6165,12 @@ void MainWindow::connectTimeline()
     }
     connect(getCurrentTimeline()->controller(), &TimelineController::previewDisabledStateChanged, this, &MainWindow::updateTimelinePreview,
             Qt::UniqueConnection);
-    connect(getCurrentTimeline()->controller(), &TimelineController::previewRefreshRequested, m_projectMonitor, &Monitor::refreshMonitor, Qt::UniqueConnection);
+    connect(getCurrentTimeline()->controller(), &TimelineController::previewRefreshRequested, monitors, &MonitorManager::refreshTimelinePreview, Qt::UniqueConnection);
+    connect(getCurrentTimeline()->controller(), &TimelineController::ramPreviewProgressChanged, this, &MainWindow::updateRamPreviewProgress, Qt::UniqueConnection);
+    connect(getCurrentTimeline()->controller(), &TimelineController::ramPreviewNotice, this, &MainWindow::showRamPreviewNotice, Qt::UniqueConnection);
+    m_ramNoticeTimer->stop();
+    updateRamPreviewProgress();
+    QTimer::singleShot(0, monitors, [monitors]() { monitors->bindCompactTimeline(pCore->getMonitorPosition()); });
     updateTimelinePreview();
 
     // update track compositing
@@ -6132,7 +6237,9 @@ void MainWindow::disconnectTimeline(TimelineWidget *timeline, bool onClose)
     }
     disconnect(timeline->controller(), &TimelineController::durationChanged, pCore->projectManager(), &ProjectManager::adjustProjectDuration);
     disconnect(timeline->controller(), &TimelineController::previewDisabledStateChanged, this, &MainWindow::updateTimelinePreview);
-    disconnect(timeline->controller(), &TimelineController::previewRefreshRequested, m_projectMonitor, &Monitor::refreshMonitor);
+    disconnect(timeline->controller(), &TimelineController::previewRefreshRequested, pCore->monitorManager(), &MonitorManager::refreshTimelinePreview);
+    disconnect(timeline->controller(), &TimelineController::ramPreviewProgressChanged, this, &MainWindow::updateRamPreviewProgress);
+    disconnect(timeline->controller(), &TimelineController::ramPreviewNotice, this, &MainWindow::showRamPreviewNotice);
     disconnect(m_projectMonitor, &Monitor::multitrackView, timeline->controller(), &TimelineController::slotMultitrackView);
     disconnect(m_projectMonitor, &Monitor::activateTrack, timeline->controller(), &TimelineController::activateTrackAndSelect);
     disconnect(pCore->library(), &LibraryWidget::saveTimelineSelection, timeline->controller(), &TimelineController::saveTimelineSelection);

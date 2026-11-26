@@ -139,6 +139,7 @@ protected:
      */
     int setProducer(const std::shared_ptr<Mlt::Producer> &producer, bool isActive, int position);
     int setProducer(const QString &file);
+    bool usesProducer(Mlt::Producer &producer) const;
     /** @brief Prevent monitor refresh while processing a change in the displayed clip */
     void refreshRect();
     QString frameToTime(int frames) const;

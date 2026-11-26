@@ -218,7 +218,8 @@ Monitor::Monitor(Kdenlive::MonitorId id, MonitorManager *manager, QWidget *paren
     connect(m_glMonitor, &VideoWidget::showContextMenu, this, &Monitor::slotShowMenu);
     connect(m_glMonitor, &VideoWidget::gpuNotSupported, this, &Monitor::gpuError);
 
-    m_glWidget->setMinimumSize(QSize(320, 180));
+    // Allow the monitor and the timeline to share a small laptop screen.
+    m_glWidget->setMinimumSize(QSize(240, 135));
     layout->addWidget(m_glWidget, 10);
     layout->addStretch();
 
@@ -477,7 +478,7 @@ Monitor::Monitor(Kdenlive::MonitorId id, MonitorManager *manager, QWidget *paren
 
     setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Expanding);
     setLayout(layout);
-    setMinimumHeight(200);
+    setMinimumHeight(160);
 
     connect(this, &Monitor::scopesClear, m_glMonitor, &VideoWidget::releaseAnalyse, Qt::DirectConnection);
     connect(m_glMonitor, &VideoWidget::analyseFrame, this, &Monitor::frameUpdated);
@@ -807,8 +808,8 @@ void Monitor::slotGoToMarker(QAction *action)
 void Monitor::slotForceSize(QAction *a)
 {
     int resizeType = a->data().toInt();
-    int profileWidth = 320;
-    int profileHeight = 200;
+    int profileWidth = 240;
+    int profileHeight = 135;
     if (resizeType > 0) {
         // calculate size
         QRect r = QApplication::primaryScreen()->geometry();
@@ -3266,18 +3267,20 @@ void Monitor::updateEmptyPreviewState()
         return;
     }
 
-    auto *timeline = pCore->window() ? pCore->window()->getCurrentTimeline() : nullptr;
-    const bool timelineHasVideo = timeline && timeline->model() && timeline->model()->hasVideoClips();
-    if (m_id == Kdenlive::ClipMonitor && (!timeline || !timeline->model() || m_displayedUuid != timeline->model()->uuid())) {
-        // The clip monitor is still on the startup black producer, or on another
-        // sequence. Keep the empty message only when the timeline has no video.
-        // The queued bind installs the timeline producer and clears the message.
-        if (!timelineHasVideo) {
-            m_glMonitor->setBlackBackgroundForEmptyPreview(true);
-        }
-        return;
+    const auto timeline = !m_displayedUuid.isNull() && pCore->currentDoc() ? pCore->currentDoc()->getTimeline(m_displayedUuid, true) : nullptr;
+    m_glMonitor->setBlackBackgroundForEmptyPreview(!timeline || !timeline->hasVideoClips());
+}
+
+bool Monitor::displaysTimeline(const QUuid &uuid, Mlt::Producer &producer) const
+{
+    return !m_controller && m_displayedUuid == uuid && m_glMonitor->usesProducer(producer);
+}
+
+void Monitor::refreshTimelinePreview()
+{
+    if (m_glMonitor->isReady() && !isPlaying()) {
+        m_glMonitor->requestRefresh();
     }
-    m_glMonitor->setBlackBackgroundForEmptyPreview(!timelineHasVideo);
 }
 
 void Monitor::reconfigure()

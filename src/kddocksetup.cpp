@@ -9,23 +9,145 @@ SPDX-License-Identifier: GPL-3.0-only OR LicenseRef-KDE-Accepted-GPL
 #include "kdenlivesettings.h"
 #include "utils/colorcontrast.h"
 
+#include <KAcceleratorManager>
+
+#include <kddockwidgets/core/DockRegistry.h>
+#include <kddockwidgets/core/FloatingWindow.h>
 #include <kddockwidgets/core/indicators/SegmentedDropIndicatorOverlay.h>
 #include <kddockwidgets/qtwidgets/views/DockWidget.h>
+#include <kddockwidgets/qtwidgets/views/FloatingWindow.h>
 #include <kddockwidgets/qtwidgets/views/SegmentedDropIndicatorOverlay.h>
 
 #include <QActionEvent>
 #include <QApplication>
 #include <QCoreApplication>
+#include <QHoverEvent>
 #include <QMouseEvent>
+#include <QToolButton>
+#include <QJsonArray>
+#include <QJsonDocument>
+#include <QJsonObject>
 #include <QLayout>
 #include <QMenu>
 #include <QPainter>
 #include <QProxyStyle>
+#include <QScopedValueRollback>
+#include <QScreen>
 #include <QStyleFactory>
 #include <QTabBar>
 #include <QTimer>
+#include <QWindow>
 
 #include <utility>
+
+namespace {
+class MenuHoverIndicator : public QWidget
+{
+public:
+    explicit MenuHoverIndicator(QMenuBar *bar)
+        : QWidget(bar)
+        , m_bar(bar)
+        , m_overflow(bar->findChild<QToolButton *>(QStringLiteral("qt_menubar_ext_button"), Qt::FindDirectChildrenOnly))
+    {
+        setAttribute(Qt::WA_TransparentForMouseEvents);
+        setGeometry(m_bar->rect());
+        m_bar->setAttribute(Qt::WA_Hover);
+        m_bar->setMouseTracking(true);
+        m_bar->installEventFilter(this);
+        if (m_overflow) {
+            m_overflow->installEventFilter(this);
+        }
+        show();
+    }
+
+protected:
+    bool eventFilter(QObject *watched, QEvent *event) override
+    {
+        if (watched == m_bar) {
+            switch (event->type()) {
+            case QEvent::HoverEnter:
+            case QEvent::HoverMove:
+                updateHover(static_cast<QHoverEvent *>(event)->position().toPoint());
+                break;
+            case QEvent::MouseMove:
+                updateHover(static_cast<QMouseEvent *>(event)->position().toPoint());
+                break;
+            case QEvent::HoverLeave:
+            case QEvent::Leave:
+            case QEvent::Hide:
+            case QEvent::ActionChanged:
+            case QEvent::ActionRemoved:
+            case QEvent::ActionAdded:
+                clearHover();
+                break;
+            case QEvent::Resize:
+                setGeometry(m_bar->rect());
+                clearHover();
+                break;
+            case QEvent::StyleChange:
+                clearHover();
+                // QMenuBar applies the style's tracking preference in its own changeEvent.
+                QTimer::singleShot(0, this, [this]() { m_bar->setMouseTracking(true); });
+                break;
+            default:
+                break;
+            }
+        } else if (event->type() == QEvent::Enter && watched == m_overflow) {
+            clearHover();
+        }
+        return QWidget::eventFilter(watched, event);
+    }
+
+    void paintEvent(QPaintEvent *) override
+    {
+        if (m_hoverRect.isEmpty()) {
+            return;
+        }
+        QPainter painter(this);
+        QColor color = palette().highlight().color();
+        painter.fillRect(m_hoverRect.left(), m_hoverRect.bottom() - 1, m_hoverRect.width(), 2, color);
+        color.setAlpha(42);
+        painter.fillRect(m_hoverRect.adjusted(0, 0, 0, -2), color);
+    }
+
+private:
+    void clearHover()
+    {
+        m_hovered.clear();
+        const QRect oldRect = std::exchange(m_hoverRect, QRect());
+        if (!oldRect.isEmpty()) {
+            update(oldRect);
+        }
+    }
+
+    void updateHover(const QPoint &position)
+    {
+        if (m_overflow && m_overflow->isVisible() && m_overflow->geometry().contains(position)) {
+            clearHover();
+            return;
+        }
+        QAction *action = m_bar->actionAt(position);
+        if (action == m_hovered) {
+            return;
+        }
+        if (!action || !action->isEnabled()) {
+            clearHover();
+            return;
+        }
+        // The indicator stays mapped. Showing or hiding a child under the
+        // pointer makes KDE recompute accelerators for the window.
+        m_hovered = action;
+        const QRect oldRect = m_hoverRect;
+        m_hoverRect = m_bar->actionGeometry(action).adjusted(1, 0, -1, 0);
+        update(QRegion(oldRect) | m_hoverRect);
+    }
+
+    QMenuBar *const m_bar;
+    QPointer<QToolButton> m_overflow;
+    QPointer<QAction> m_hovered;
+    QRect m_hoverRect;
+};
+}
 
 DockMenuBar::DockMenuBar(QMenuBar *source, QWidget *dockWindow, QWidget *window)
     : QObject(window)
@@ -34,6 +156,7 @@ DockMenuBar::DockMenuBar(QMenuBar *source, QWidget *dockWindow, QWidget *window)
     , m_window(window)
 {
     source->setNativeMenuBar(false);
+    new MenuHoverIndicator(source);
     qApp->installEventFilter(this);
     updateDock();
 }
@@ -58,58 +181,24 @@ void DockMenuBar::scheduleUpdate()
         return;
     }
     m_updatePending = true;
-    QTimer::singleShot(200, this, [this]() {
+    QTimer::singleShot(0, this, [this]() {
         m_updatePending = false;
         updateDock();
     });
 }
 
-void DockMenuBar::setAccessory(QWidget *accessory)
-{
-    m_accessory = accessory;
-    m_applied = false;
-    scheduleUpdate();
-}
-
-void DockMenuBar::detachAccessory()
-{
-    if (!m_accessory || !m_window) {
-        return;
-    }
-    if (m_accessory->parentWidget() != m_window) {
-        m_accessory->setParent(m_window);
-        m_accessory->hide();
-    }
-}
-
-void DockMenuBar::placeAccessory(QMenuBar *menu)
-{
-    Q_UNUSED(menu)
-    // Layout choices live in the View menu. A corner widget here was easy to
-    // hit and replaced the whole workspace.
-    detachAccessory();
-}
-
 void DockMenuBar::updateDock()
 {
-    if (m_inUpdate) {
-        return;
-    }
-    // A visible host already has the menu. Searching every dock on each repaint
-    // is what made the overflow arrow blink and stall the window.
-    if (m_applied && m_host && m_host->isVisible()) {
-        return;
-    }
-    m_inUpdate = true;
-    if (!m_accessory && m_window) {
-        m_accessory = m_window->findChild<QWidget *>(QStringLiteral("layoutMenuAccessory"));
-    }
+    const QScopedValueRollback updating(m_inUpdate, true);
     if (!m_bar) {
         // Layout restoration deletes dock contents. Recreate the presentation
         // while XMLGUI keeps the shared actions and menus owned by the window.
         m_bar = new QMenuBar(m_window);
         m_bar->setObjectName(QStringLiteral("dockMenuBar"));
         m_bar->setNativeMenuBar(false);
+        // The source already supplies the mnemonics for these same actions.
+        KAcceleratorManager::setNoAccel(m_bar);
+        new MenuHoverIndicator(m_bar);
         // The dock width determines which menus fit; QMenuBar provides overflow.
         m_bar->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Fixed);
         m_bar->addActions(m_source->actions());
@@ -138,32 +227,16 @@ void DockMenuBar::updateDock()
         }
     }
 
-    QMenuBar *accessoryMenu = host ? static_cast<QMenuBar *>(m_bar.data()) : m_source;
-    const bool accessoryReady = !m_accessory || (accessoryMenu && accessoryMenu->cornerWidget(Qt::TopRightCorner) == m_accessory && m_accessory->isVisible());
-    if (m_applied && host == m_host && accessoryReady) {
-        m_inUpdate = false;
-        return;
-    }
-
-    if (host != m_host) {
-        detachAccessory();
+    if (host != m_host || (host && m_bar->parentWidget() != host)) {
         if (m_host && m_host->layout()) {
             m_host->layout()->setMenuBar(nullptr);
         }
+        disconnect(m_hostDestroyed);
         m_bar->setParent(m_window);
         m_host = host;
         if (host) {
             host->layout()->setMenuBar(m_bar);
-            // The controller survives the group; its menu bar is recreated after
-            // the docking library has finished destroying the old layout.
-            connect(host, &QObject::destroyed, this, [this, host]() {
-                detachAccessory();
-                if (!m_host || m_host == host) {
-                    m_host.clear();
-                    m_applied = false;
-                    scheduleUpdate();
-                }
-            });
+            m_hostDestroyed = connect(host, &QObject::destroyed, this, &DockMenuBar::scheduleUpdate);
         }
     }
 
@@ -188,18 +261,11 @@ void DockMenuBar::updateDock()
             m_bar->hide();
         }
     }
-    placeAccessory(accessoryMenu);
-    m_applied = true;
-    m_inUpdate = false;
 }
 
 bool DockMenuBar::eventFilter(QObject *object, QEvent *event)
 {
-    if (event->type() == QEvent::Destroy && (object == m_bar || object == m_host)) {
-        detachAccessory();
-        m_applied = false;
-    }
-    if (m_inUpdate || object == m_bar || object == m_accessory) {
+    if (m_inUpdate || object == m_bar) {
         return QObject::eventFilter(object, event);
     }
     if (object == m_source) {
@@ -220,18 +286,22 @@ bool DockMenuBar::eventFilter(QObject *object, QEvent *event)
         }
     }
     switch (event->type()) {
+    case QEvent::Resize:
+        if (object == m_dockWindow) {
+            scheduleUpdate();
+        }
+        break;
     case QEvent::Show:
     case QEvent::Hide:
-        if (m_applied && m_host && m_host->isVisible() && object != m_host) {
-            break;
-        }
-        if (qobject_cast<KDDockWidgets::QtWidgets::Group *>(object)) {
+    case QEvent::Move:
+        if (auto group = qobject_cast<KDDockWidgets::QtWidgets::Group *>(object); group && (group == m_host || m_dockWindow->isAncestorOf(group))) {
             scheduleUpdate();
         }
         break;
     case QEvent::ParentChange:
-        if (qobject_cast<KDDockWidgets::QtWidgets::Group *>(object) || qobject_cast<KDDockWidgets::QtWidgets::DockWidget *>(object)) {
-            m_applied = false;
+        if (auto group = qobject_cast<KDDockWidgets::QtWidgets::Group *>(object); group && (group == m_host || m_dockWindow->isAncestorOf(group))) {
+            scheduleUpdate();
+        } else if (auto dock = qobject_cast<KDDockWidgets::QtWidgets::DockWidget *>(object); dock && m_dockWindow->isAncestorOf(dock)) {
             scheduleUpdate();
         }
         break;
@@ -239,6 +309,163 @@ bool DockMenuBar::eventFilter(QObject *object, QEvent *event)
         break;
     }
     return QObject::eventFilter(object, event);
+}
+
+namespace {
+constexpr auto hiddenWithMainWindow = "kdenliveHiddenWithMainWindow";
+constexpr auto floatingPositionOnExpose = "kdenliveFloatingPositionOnExpose";
+
+void keepTitleBarOnScreen(KDDockWidgets::Core::FloatingWindow *dockWindow, QWidget *window, QWidget *mainWindow)
+{
+    if (!window->isVisible() || window->isMaximized() || window->isMinimized() || QGuiApplication::platformName().startsWith(QLatin1String("wayland"))) {
+        return;
+    }
+    const QRect titleBar = dockWindow->dragRect();
+    if (!titleBar.isValid()) {
+        return;
+    }
+    // A sliver of the window's contents is insufficient for moving it.
+    for (const QScreen *screen : QGuiApplication::screens()) {
+        const QRect reachable = screen->availableGeometry().intersected(titleBar);
+        if (reachable.height() == titleBar.height() && reachable.width() >= qMin(80, titleBar.width())) {
+            return;
+        }
+    }
+    const QScreen *screen = QGuiApplication::screenAt(titleBar.center());
+    if (!screen) {
+        screen = mainWindow->screen();
+    }
+    if (screen) {
+        const QRect available = screen->availableGeometry();
+        const QPoint reachable(qBound(available.left(), titleBar.left(), qMax(available.left(), available.right() - titleBar.width() + 1)),
+                               qBound(available.top(), titleBar.top(), qMax(available.top(), available.bottom() - titleBar.height() + 1)));
+        window->move(window->pos() + reachable - titleBar.topLeft());
+    }
+}
+}
+
+FloatingDockWindows::FloatingDockWindows(QWidget *mainWindow)
+    : QObject(mainWindow)
+    , m_mainWindow(mainWindow)
+{
+    qApp->installEventFilter(this);
+    connect(qApp, &QGuiApplication::applicationStateChanged, this, &FloatingDockWindows::scheduleUpdate);
+    connect(qApp, &QGuiApplication::screenRemoved, this, &FloatingDockWindows::scheduleUpdate);
+    connect(qApp, &QCoreApplication::aboutToQuit, this, &FloatingDockWindows::hideForShutdown);
+    scheduleUpdate();
+}
+
+void FloatingDockWindows::hideForShutdown()
+{
+    if (m_shuttingDown) {
+        return;
+    }
+    m_shuttingDown = true;
+    for (auto *dockWindow : KDDockWidgets::DockRegistry::self()->floatingWindows(/*includeBeingDeleted=*/true)) {
+        KDDockWidgets::QtCommon::View_qt::asQWidget(dockWindow)->hide();
+    }
+}
+
+bool FloatingDockWindows::eventFilter(QObject *object, QEvent *event)
+{
+    if (object == m_mainWindow && (event->type() == QEvent::Show || event->type() == QEvent::Hide || event->type() == QEvent::WindowStateChange)) {
+        scheduleUpdate();
+    } else if (event->type() == QEvent::Show && qobject_cast<KDDockWidgets::QtWidgets::FloatingWindow *>(object)) {
+        scheduleUpdate();
+    } else if (event->type() == QEvent::Expose) {
+        auto *window = qobject_cast<QWindow *>(object);
+        if (window && window->isExposed()) {
+            const QVariant position = window->property(floatingPositionOnExpose);
+            if (position.isValid()) {
+                window->setProperty(floatingPositionOnExpose, QVariant());
+                if (!m_shuttingDown && window->framePosition() != position.toPoint()) {
+                    window->setFramePosition(position.toPoint());
+                    scheduleUpdate();
+                }
+            }
+        }
+    }
+    return QObject::eventFilter(object, event);
+}
+
+void FloatingDockWindows::scheduleUpdate()
+{
+    if (m_shuttingDown || m_updatePending) {
+        return;
+    }
+    m_updatePending = true;
+    QTimer::singleShot(0, this, [this]() {
+        m_updatePending = false;
+        updateVisibility();
+    });
+}
+
+void FloatingDockWindows::updateVisibility()
+{
+    if (m_shuttingDown) {
+        return;
+    }
+    const bool visible = m_mainWindow->isVisible() && !m_mainWindow->isMinimized() && qApp->applicationState() == Qt::ApplicationActive;
+    for (auto *dockWindow : KDDockWidgets::DockRegistry::self()->floatingWindows()) {
+        QWidget *window = KDDockWidgets::QtCommon::View_qt::asQWidget(dockWindow);
+        if (!visible) {
+            if (!window->isHidden()) {
+                window->setProperty(hiddenWithMainWindow, window->pos());
+                if (QWindow *handle = window->windowHandle()) {
+                    handle->setProperty(floatingPositionOnExpose, QVariant());
+                }
+                window->hide();
+            }
+            continue;
+        }
+        const QVariant position = window->property(hiddenWithMainWindow);
+        if (position.isValid()) {
+            const bool showWithoutActivating = window->testAttribute(Qt::WA_ShowWithoutActivating);
+            window->setProperty(hiddenWithMainWindow, QVariant());
+            // On X11 the window manager can reposition a window when it is mapped.
+            // Restore its position once the mapped window receives its first expose.
+            if (QGuiApplication::platformName() == QLatin1String("xcb") && !window->isMinimized() && !window->isMaximized()) {
+                if (QWindow *handle = window->windowHandle()) {
+                    handle->setProperty(floatingPositionOnExpose, position);
+                }
+            }
+            window->setAttribute(Qt::WA_ShowWithoutActivating);
+            window->show();
+            window->setAttribute(Qt::WA_ShowWithoutActivating, showWithoutActivating);
+        }
+        keepTitleBarOnScreen(dockWindow, window, m_mainWindow);
+    }
+}
+
+QByteArray serializeDockLayout(KDDockWidgets::RestoreOptions options)
+{
+    const QByteArray data = KDDockWidgets::LayoutSaver(options).serializeLayout();
+    const auto windows = KDDockWidgets::Core::floatingWindowsForAffinity({});
+    QJsonDocument document;
+    QJsonObject layout;
+    QJsonArray floats;
+    for (qsizetype i = 0; i < windows.size(); ++i) {
+        if (!KDDockWidgets::QtCommon::View_qt::asQWidget(windows[i])->property(hiddenWithMainWindow).isValid()) {
+            continue;
+        }
+        if (document.isNull()) {
+            document = QJsonDocument::fromJson(data);
+            layout = document.object();
+            floats = layout.value(QStringLiteral("floatingWindows")).toArray();
+            // The registry order matches LayoutSaver's list of serialized windows.
+            if (floats.size() != windows.size()) {
+                return data;
+            }
+        }
+        QJsonObject floating = floats.at(i).toObject();
+        floating.insert(QStringLiteral("isVisible"), true);
+        floats.replace(i, floating);
+    }
+    if (document.isNull()) {
+        return data;
+    }
+    layout.insert(QStringLiteral("floatingWindows"), floats);
+    return QJsonDocument(layout).toJson();
 }
 
 void startDockDragFromPanel(KDDockWidgets::QtWidgets::DockWidget *dock, const QPoint &pressPosition, const QPoint &position)
@@ -371,6 +598,7 @@ protected:
             painter.drawText(tab, Qt::AlignCenter, label);
         }
     }
+
 private:
     QPointer<KDDockWidgets::Core::DockWidget> m_doubleClickedDock;
     QPoint m_doubleClickPos;
@@ -401,33 +629,29 @@ public:
     explicit KdenliveDockTitleBar(KDDockWidgets::Core::TitleBar *controller, KDDockWidgets::Core::View *parent = nullptr)
         : KDDockWidgets::QtWidgets::TitleBar(controller, parent)
         , m_controller(controller)
+        , m_windowTitleBar(parent && parent->is(KDDockWidgets::Core::ViewType::FloatingWindow))
     {
         connect(pCore.get(), &Core::hideBars, this, [this](bool hide) {
-            if (hide) {
-#if defined(Q_OS_WIN)
-                auto parentWidget = m_controller->view()->parentView();
-                if (parentWidget && parentWidget->asFloatingWindowController() != nullptr) {
-                    // Floating window, don't show as we already have the widget titlebar
-                    return;
-                }
-#endif
-            } else {
-                if (m_controller->dockWidgets().size() > 1) {
-                    // Don't show title bar when there are tabbed widgets
-                    return;
-                }
-                auto parentWidget = m_controller->view()->parentView();
-                if (parentWidget && parentWidget->asFloatingWindowController() != nullptr) {
-                    // Floating window, don't show as we already have the widget titlebar
-                    return;
-                }
+            const auto *group = m_controller->group();
+            if (group && group->isInMainWindow()) {
+                setVisible(!hide);
             }
-            setVisible(!hide);
         });
+    }
+
+    void setVisible(bool visible) override
+    {
+        // Saved floating windows can carry an older setting which hides their drag handle when tabbed.
+        const bool clientTitleBar = !KDDockWidgets::Config::self().flags().testFlag(KDDockWidgets::Config::Flag_NativeTitleBar)
+            || QGuiApplication::platformName().startsWith(QLatin1String("wayland"));
+        const auto *group = m_controller->group();
+        const bool requestedTitleBar = group && group->isInMainWindow() && KdenliveSettings::showtitlebars();
+        KDDockWidgets::QtWidgets::TitleBar::setVisible(visible || requestedTitleBar || (m_windowTitleBar && clientTitleBar));
     }
 
 private:
     KDDockWidgets::Core::TitleBar *const m_controller;
+    const bool m_windowTitleBar;
 };
 
 class KdenliveDockSeparator : public KDDockWidgets::QtWidgets::Separator

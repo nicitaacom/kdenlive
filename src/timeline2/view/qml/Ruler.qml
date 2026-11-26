@@ -38,6 +38,7 @@ Item {
     property real tickSpacing: timeline.scaleFactor
     property alias rulerZone : zone
     readonly property int workingPreview : timeline.workingPreview
+    readonly property var ramPreviewRange: timeline.ramPreviewRange
     readonly property int timecodeOffset : timeline.timecodeOffset
     property int labelMod: 1
     property int zoneHeight: Math.ceil(K.UiUtils.baseSizeMedium / 2) + 1
@@ -92,7 +93,7 @@ Item {
             x: modelData * rulerRoot.timeline.scaleFactor
             anchors.bottom: parent.bottom
             anchors.bottomMargin: rulerRoot.zoneHeight
-            width: 25 * rulerRoot.timeline.scaleFactor
+            width: K.KdenliveSettings.timelinechunks * rulerRoot.timeline.scaleFactor
             height: rulerRoot.previewHeight
             color: 'darkred'
         }
@@ -106,20 +107,47 @@ Item {
             x: modelData * rulerRoot.timeline.scaleFactor
             anchors.bottom: parent.bottom
             anchors.bottomMargin: rulerRoot.zoneHeight
-            width: 25 * rulerRoot.timeline.scaleFactor
+            width: K.KdenliveSettings.timelinechunks * rulerRoot.timeline.scaleFactor
             height: rulerRoot.previewHeight
             color: rulerRoot.timeline.previewDisabled ? 'gray' : 'darkgreen'
         }
     }
     Rectangle {
-        id: working
+        x: rulerRoot.ramPreviewRange[1] * rulerRoot.timeline.scaleFactor
+        anchors.bottom: parent.bottom
+        anchors.bottomMargin: rulerRoot.zoneHeight
+        width: (rulerRoot.ramPreviewRange[2] - rulerRoot.ramPreviewRange[1]) * rulerRoot.timeline.scaleFactor
+        height: rulerRoot.previewHeight
+        color: 'darkred'
+    }
+
+    Rectangle {
+        x: rulerRoot.ramPreviewRange[0] * rulerRoot.timeline.scaleFactor
+        anchors.bottom: parent.bottom
+        anchors.bottomMargin: rulerRoot.zoneHeight
+        width: (rulerRoot.ramPreviewRange[1] - rulerRoot.ramPreviewRange[0]) * rulerRoot.timeline.scaleFactor
+        height: rulerRoot.previewHeight
+        color: rulerRoot.timeline.previewDisabled ? 'gray' : 'darkgreen'
+    }
+
+    Item {
         x: rulerRoot.workingPreview * rulerRoot.timeline.scaleFactor
         anchors.bottom: parent.bottom
         anchors.bottomMargin: rulerRoot.zoneHeight
-        width: 25 * rulerRoot.timeline.scaleFactor
+        width: rulerRoot.timeline.workingPreviewLength * rulerRoot.timeline.scaleFactor
         height: rulerRoot.previewHeight
-        color: 'orange'
-        visible: rulerRoot.workingPreview > -1
+        visible: rulerRoot.workingPreview >= 0
+        clip: true
+        Rectangle {
+            anchors.top: parent.top
+            anchors.bottom: parent.bottom
+            width: parent.width * (rulerRoot.ramPreviewRange[0] >= 0 ? rulerRoot.timeline.ramChunkProgress : 1)
+            color: rulerRoot.ramPreviewRange[0] >= 0 ? '#ffce42' : 'orange'
+            Behavior on width {
+                enabled: rulerRoot.timeline.ramChunkProgress > 0
+                NumberAnimation { duration: 100 }
+            }
+        }
     }
 
     // Guides

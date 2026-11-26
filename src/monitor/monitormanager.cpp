@@ -125,46 +125,39 @@ void MonitorManager::refreshProjectRange(QPair<int, int> range, bool forceRefres
             m_projectMonitor->refreshMonitorIfActive();
         }
     }
-    if (projectMonitorVisible() || !clipMonitorVisible() || !m_clipMonitor || !pCore->window()) {
-        return;
+    if (!projectMonitorVisible() && clipMonitorVisible()) {
+        const int position = m_compactTimelinePreview ? m_clipMonitor->position() : pCore->getMonitorPosition();
+        if (position >= range.first && position <= range.second && !bindCompactTimeline(position)) {
+            m_clipMonitor->refreshMonitor(forceRefresh);
+        }
     }
-    auto *timeline = pCore->window()->getCurrentTimeline();
-    if (!timeline || !timeline->controller() || !timeline->model() || !timeline->model()->producer()) {
-        return;
-    }
-    const int position = m_compactTimelinePreview ? m_clipMonitor->position() : pCore->getMonitorPosition();
-    if (position < range.first || position > range.second) {
-        return;
-    }
-    // The first drop never sets the compact-preview flag, so a refresh that
-    // only updates an already-bound clip monitor leaves the empty overlay up.
-    if (!m_compactTimelinePreview || m_compactTimelineUuid != timeline->model()->uuid() || !m_clipMonitor->activeClipId().isEmpty()) {
-        syncCompactClipPosition(position, true);
-        return;
-    }
-    // Effect edits may replace the producer used by the timeline. A
-    // refresh of the old Clip Monitor producer can then keep displaying
-    // black even though the sequence exports correctly.
-    m_clipMonitor->setProducer(timeline->model()->uuid(), timeline->model()->producer(), m_clipMonitor->position());
-    m_clipMonitor->adjustRulerSize(qMax(0, timeline->controller()->duration() - 1));
 }
 
 void MonitorManager::refreshProjectMonitor(bool directUpdate, bool slowUpdate)
 {
-    m_projectMonitor->refreshMonitor(directUpdate, slowUpdate);
-    if (!m_clipMonitor || projectMonitorVisible() || !clipMonitorVisible() || !pCore->window()) {
-        return;
+    if (projectMonitorVisible()) {
+        m_projectMonitor->refreshMonitor(directUpdate, slowUpdate);
+    } else if (clipMonitorVisible() && !bindCompactTimeline(pCore->getMonitorPosition())) {
+        m_clipMonitor->refreshMonitor(directUpdate, slowUpdate);
     }
-    auto *timeline = pCore->window()->getCurrentTimeline();
-    if (!timeline || !timeline->controller() || !timeline->model() || !timeline->model()->producer()) {
-        return;
+}
+
+Monitor *MonitorManager::timelineMonitor() const
+{
+    auto *timeline = pCore->window() ? pCore->window()->getCurrentTimeline() : nullptr;
+    if (!timeline || !timeline->model()) {
+        return nullptr;
     }
-    if (!m_compactTimelinePreview || m_compactTimelineUuid != timeline->model()->uuid() || !m_clipMonitor->activeClipId().isEmpty()) {
-        syncCompactClipPosition(pCore->getMonitorPosition(), true);
-        return;
+    const auto model = timeline->model();
+    Monitor *monitor = projectMonitorVisible() ? m_projectMonitor : clipMonitorVisible() ? m_clipMonitor : nullptr;
+    return monitor && monitor->displaysTimeline(model->uuid(), *model->tractor()) ? monitor : nullptr;
+}
+
+void MonitorManager::refreshTimelinePreview()
+{
+    if (auto *monitor = timelineMonitor()) {
+        monitor->refreshTimelinePreview();
     }
-    m_clipMonitor->setProducer(timeline->model()->uuid(), timeline->model()->producer(), m_clipMonitor->position());
-    m_clipMonitor->adjustRulerSize(qMax(0, timeline->controller()->duration() - 1));
 }
 
 void MonitorManager::stopConsumers()
@@ -548,35 +541,41 @@ void MonitorManager::followClipMonitorPlayback(int previousSourcePosition, int s
     }
 }
 
-void MonitorManager::syncCompactClipPosition(int timelinePosition, bool forceProducerRebind)
+bool MonitorManager::bindCompactTimeline(int timelinePosition)
 {
-    if (!m_clipMonitor || projectMonitorVisible() || !clipMonitorVisible() || !pCore->window()) {
-        return;
+    if (!m_clipMonitor || projectMonitorVisible() || !clipMonitorVisible() || !pCore->window() || !pCore->currentDoc()) {
+        return false;
     }
     auto *timeline = pCore->window()->getCurrentTimeline();
     if (!timeline || !timeline->controller() || !timeline->model()) {
-        return;
+        return false;
     }
     const auto model = timeline->model();
-    if (!model->producer()) {
-        return;
-    }
     const QUuid uuid = model->uuid();
-    if (forceProducerRebind || !m_compactTimelinePreview || m_compactTimelineUuid != uuid || !m_clipMonitor->activeClipId().isEmpty()) {
-        // A bin selection can still open its source in the Clip Monitor. A
-        // timeline seek switches the same visible dock back to the processed
-        // sequence, including all timeline effects and compositions.
-        m_clipMonitor->slotOpenClip(nullptr);
+    const bool needsBinding = !m_clipMonitor->displaysTimeline(uuid, *model->tractor());
+    if (needsBinding) {
+        if (!m_clipMonitor->activeClipId().isEmpty() && !m_clipMonitor->slotOpenClip(nullptr)) {
+            return false;
+        }
+        if (!m_clipMonitor->isActive()) {
+            activateMonitor(Kdenlive::ClipMonitor, false);
+        }
         m_clipMonitor->setProducer(uuid, model->producer(), timelinePosition);
         m_compactTimelinePreview = true;
-        m_compactTimelineUuid = uuid;
-    } else if (m_clipMonitor->position() != timelinePosition) {
+    }
+    // A timeline producer has no bin controller to set the last playable frame.
+    m_clipMonitor->adjustRulerSize(qMax(0, timeline->controller()->duration() - 1));
+    return needsBinding;
+}
+
+void MonitorManager::syncCompactClipPosition(int timelinePosition)
+{
+    if (bindCompactTimeline(timelinePosition)) {
+        return;
+    }
+    if (!projectMonitorVisible() && clipMonitorVisible() && timelineMonitor() == m_clipMonitor && m_clipMonitor->position() != timelinePosition) {
         m_clipMonitor->requestSeek(timelinePosition);
     }
-    // The Clip Monitor normally receives this bound from a bin clip. Its
-    // timeline producer has no bin controller, leaving the old bound at zero.
-    // Space would then treat every timeline frame as the end and jump to 0.
-    m_clipMonitor->adjustRulerSize(qMax(0, timeline->controller()->duration() - 1));
 }
 
 void MonitorManager::slotStartMultiTrackMode()

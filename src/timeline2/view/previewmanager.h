@@ -11,6 +11,7 @@
 #include <QDir>
 #include <QFuture>
 #include <QHash>
+#include <optional>
 #include <QMutex>
 #include <QProcess>
 #include <QTimer>
@@ -84,6 +85,10 @@ public:
     bool hasDefinedRange() const;
     /** @brief Returns true if the render process is still running */
     bool isRunning() const;
+    QVariantList ramPreviewRange() const;
+    int ramPreviewProgress() const;
+    qreal ramChunkProgress() const;
+    int workingPreviewLength() const;
 
 private:
     Mlt::Tractor *m_tractor;
@@ -115,15 +120,38 @@ private:
     int m_processedChunks;
     /** @brief: The render process output, useful in case of failure */
     QString m_errorLog;
+    struct RamRequest {
+        QPoint zone;
+        int limitMB;
+    };
+    QProcess m_ramProcess;
+    QTimer m_ramProgressTimer;
+    std::optional<RamRequest> m_pendingRamPreview;
     std::unique_ptr<QTemporaryDir> m_ramDir;
     QHash<int, int> m_ramChunkLengths;
+    QByteArray m_ramOutput;
+    QString m_ramStopMessage;
     qint64 m_ramLimitBytes = 0;
     qint64 m_ramUsedBytes = 0;
     int m_ramZoneStart = -1;
     int m_ramRequestedEnd = -1;
     int m_ramPlannedEnd = -1;
     int m_ramRenderedEnd = -1;
+    int m_ramReceivedFrames = 0;
+    int m_ramProgressFrames = 0;
+    int m_ramProgress = -1;
+    bool m_ramStopping = false;
     bool m_ramActive = false;
+
+    bool startPendingRamPreview();
+    void clearRamCache(bool showNotice);
+    void stopRamProcess(const QString &message);
+    void readRamOutput();
+    void publishRamProgress();
+    void finishRamProcess(int exitCode, QProcess::ExitStatus status);
+    bool cacheRamChunk(int frame);
+    bool writeScene(const QDir &dir, const QString &scene);
+    static void startRenderer(QProcess &process, const QStringList &args);
     /** @brief: After an undo/redo, if we have preview history, use it. */
     void reloadChunks(const QVariantList &chunks);
     /** @brief: A chunk failed to render, abort. */
@@ -178,6 +206,10 @@ Q_SIGNALS:
     void dirtyChunksChanged();
     void renderedChunksChanged();
     /** @brief A preview chunk was inserted or removed; its playlist is ready for playback. */
-    void previewChunkChanged(int frame);
+    void previewChunkChanged(int frame, int length);
+    void ramPreviewRangeChanged();
+    void ramPreviewProgressChanged();
+    void ramChunkProgressChanged();
+    void ramPreviewNotice(const QString &message, bool warning);
     void workingPreviewChanged();
 };

@@ -10,7 +10,6 @@
 
 #pragma once
 
-#include <QColor>
 #include <QLabel>
 #include <QList>
 #include <QSemaphore>
@@ -24,19 +23,6 @@
 class QPaintEvent;
 class QResizeEvent;
 class QProgressBar;
-
-class FlashLabel : public QWidget
-{
-    Q_PROPERTY(QColor color READ color WRITE setColor NOTIFY colorChanged)
-    Q_OBJECT
-public:
-    explicit FlashLabel(QWidget *parent = nullptr);
-    ~FlashLabel() override;
-    QColor color() const;
-    void setColor(const QColor &);
-Q_SIGNALS:
-    void colorChanged();
-};
 
 /**
   Queue-able message item holding all important information
@@ -65,10 +51,7 @@ struct StatusBarMessageItem
 /**
  * @brief Represents a message text label as part of the status bar.
  *
- * Dependent from the given type automatically a corresponding icon
- * is shown in front of the text. For message texts having the type
- * DolphinStatusBar::Error a dynamic color blending is done to get the
- * attention from the user.
+ * The message type determines the status icon.
  */
 class StatusBarMessageLabel : public QWidget
 {
@@ -79,12 +62,10 @@ public:
     ~StatusBarMessageLabel() override;
 
 protected:
-    // void paintEvent(QPaintEvent* event);
     void mousePressEvent(QMouseEvent *) override;
 
     /** @see QWidget::resizeEvent() */
     void resizeEvent(QResizeEvent *event) override;
-    void changeEvent(QEvent *event) override;
 
 public Q_SLOTS:
     void setProgressMessage(const QString &text, MessageType type = ProcessingJobMessage, int progress = 100, bool allowInterrupt = false);
@@ -114,8 +95,7 @@ private:
     enum { GeometryTimeout = 100 };
     enum { BorderGap = 2 };
 
-    int m_minTextHeight;
-    FlashLabel *m_container;
+    QWidget *m_container;
     QLabel *m_selectionLabel;
     QLabel *m_pixmap;
     QLabel *m_label;

@@ -145,14 +145,14 @@ void TimelineController::setModel(std::shared_ptr<TimelineItemModel> model, bool
             if (!monitorManager) {
                 return;
             }
-            if (monitorManager->projectMonitor()) {
-                monitorManager->projectMonitor()->updateEmptyPreviewState();
-            }
-            if (monitorManager->clipMonitor()) {
-                monitorManager->clipMonitor()->updateEmptyPreviewState();
+            if (!pCore->window() || !pCore->window()->getCurrentTimeline() || pCore->window()->getCurrentTimeline()->controller() != this) {
+                return;
             }
             if (!monitorManager->projectMonitorVisible() && monitorManager->clipMonitorVisible()) {
-                monitorManager->syncCompactClipPosition(pCore->getMonitorPosition());
+                monitorManager->bindCompactTimeline(pCore->getMonitorPosition());
+            }
+            if (auto *monitor = monitorManager->timelineMonitor()) {
+                monitor->updateEmptyPreviewState();
             }
         }, Qt::QueuedConnection);
     }
@@ -3010,6 +3010,9 @@ void TimelineController::startRamPreviewRender(int limitMB)
         pCore->displayMessage(i18n("Set a valid timeline In and Out zone before rendering to RAM"), ErrorMessage);
         return;
     }
+    if (auto *monitors = pCore->monitorManager()) {
+        monitors->bindCompactTimeline(pCore->getMonitorPosition());
+    }
     if (!m_model->hasTimelinePreview()) {
         initializePreview();
     }
@@ -3029,6 +3032,9 @@ void TimelineController::startRamPreviewRender(int limitMB)
 void TimelineController::clearRamPreview()
 {
     if (m_model->hasTimelinePreview()) {
+        if (auto *monitors = pCore->monitorManager()) {
+            monitors->bindCompactTimeline(pCore->getMonitorPosition());
+        }
         m_model->previewManager()->clearRamPreview();
     }
 }
@@ -3067,18 +3073,35 @@ void TimelineController::connectPreviewManager()
                 static_cast<Qt::ConnectionType>(Qt::DirectConnection | Qt::UniqueConnection));
         connect(m_model->previewManager().get(), &PreviewManager::workingPreviewChanged, this, &TimelineController::workingPreviewChanged,
                 static_cast<Qt::ConnectionType>(Qt::DirectConnection | Qt::UniqueConnection));
-        connect(m_model->previewManager().get(), &PreviewManager::previewChunkChanged, this, &TimelineController::refreshPreviewChunk, Qt::UniqueConnection);
+        auto *preview = m_model->previewManager().get();
+        connect(preview, &PreviewManager::ramPreviewRangeChanged, this, &TimelineController::ramPreviewRangeChanged, Qt::UniqueConnection);
+        connect(preview, &PreviewManager::ramPreviewProgressChanged, this, &TimelineController::ramPreviewProgressChanged, Qt::UniqueConnection);
+        connect(preview, &PreviewManager::ramChunkProgressChanged, this, &TimelineController::ramChunkProgressChanged, Qt::UniqueConnection);
+        connect(preview, &PreviewManager::ramPreviewNotice, this, &TimelineController::ramPreviewNotice, Qt::UniqueConnection);
+        connect(preview, &PreviewManager::previewChunkChanged, this, &TimelineController::refreshPreviewChunk, Qt::UniqueConnection);
         Q_EMIT previewDisabledStateChanged();
     }
 }
 
-void TimelineController::refreshPreviewChunk(int frame)
+void TimelineController::refreshPreviewChunk(int frame, int length)
 {
-    if (m_previewDisabled || !qFuzzyIsNull(m_model->tractor()->get_speed())) {
+    if (m_previewDisabled) {
         return;
     }
-    const int position = m_model->tractor()->position();
-    if (position >= frame && position < frame + KdenliveSettings::timelinechunks()) {
+    int position = m_model->tractor()->position();
+    if (auto *monitors = pCore->monitorManager(); monitors && pCore->window()) {
+        if (!pCore->window() || !pCore->window()->getCurrentTimeline() || pCore->window()->getCurrentTimeline()->controller() != this) {
+            return;
+        }
+        auto *monitor = monitors->timelineMonitor();
+        if (!monitor || monitor->isPlaying()) {
+            return;
+        }
+        position = monitor->position();
+    } else if (!qFuzzyIsNull(m_model->tractor()->get_speed())) {
+        return;
+    }
+    if (position >= frame && position - frame < length) {
         Q_EMIT previewRefreshRequested(true, false);
     }
 }
@@ -3118,6 +3141,26 @@ QVariantList TimelineController::renderedChunks() const
 int TimelineController::workingPreview() const
 {
     return m_model->hasTimelinePreview() ? m_model->previewManager()->workingPreview : -1;
+}
+
+int TimelineController::workingPreviewLength() const
+{
+    return m_model->hasTimelinePreview() ? m_model->previewManager()->workingPreviewLength() : 0;
+}
+
+QVariantList TimelineController::ramPreviewRange() const
+{
+    return m_model->hasTimelinePreview() ? m_model->previewManager()->ramPreviewRange() : QVariantList{-1, -1, -1};
+}
+
+int TimelineController::ramPreviewProgress() const
+{
+    return m_model && m_model->hasTimelinePreview() ? m_model->previewManager()->ramPreviewProgress() : -1;
+}
+
+qreal TimelineController::ramChunkProgress() const
+{
+    return m_model->hasTimelinePreview() ? m_model->previewManager()->ramChunkProgress() : 0;
 }
 
 bool TimelineController::useRuler() const

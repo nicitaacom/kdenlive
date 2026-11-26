@@ -14,6 +14,7 @@ SPDX-License-Identifier: GPL-3.0-only OR LicenseRef-KDE-Accepted-GPL
 #include <QEvent>
 #include <QImage>
 #include <QMap>
+#include <QPointer>
 #include <QProcessEnvironment>
 #include <QProgressDialog>
 #include <QShortcut>
@@ -46,6 +47,7 @@ class AssetPanel;
 class AudioGraphSpectrum;
 class EffectBasket;
 class EffectListWidget;
+class FloatingDockWindows;
 class TransitionListWidget;
 class KIconLoader;
 class KdenliveDoc;
@@ -249,8 +251,12 @@ private:
     void applyPreviewFocusedChrome();
     void hidePreviewChromeToolbars();
     void updateRamPreviewNotice();
+    void updateRamPreviewProgress();
+    void showRamPreviewNotice(const QString &message, bool warning);
     /** @brief Rebuild the dock menu according to existing dock widgets. */
     void updateDockMenu();
+    void populateFloatingDockMenu(QMenu *menu);
+    void dockFloatingPanel(const QString &name);
     /** @brief Update the audio thumbnails action icon based on current zoom and toggle state */
     void updateAudioWaveformActionIcon();
 
@@ -259,6 +265,13 @@ private:
     KColorSchemeManager *m_colorschemes;
     ScopeManager *m_scopesManager{nullptr};
     KDDockWidgets::QtWidgets::MainWindow *mainDockWindow;
+    FloatingDockWindows *m_floatingDockWindows{nullptr};
+    struct DockPlacement {
+        KDDockWidgets::Location area{KDDockWidgets::Location_OnRight};
+        QPointer<KDDockWidgets::QtWidgets::DockWidget> anchor;
+        QSize preferredSize;
+    };
+    QMap<QString, DockPlacement> m_dockPlacements;
     KDDockWidgets::QtWidgets::DockWidget *m_timelineDock{nullptr};
     KDDockWidgets::QtWidgets::DockWidget *m_projectBinDock{nullptr};
     KDDockWidgets::QtWidgets::DockWidget *m_effectListDock{nullptr};
@@ -354,6 +367,9 @@ private:
     QWidget *m_timelineToolBarSeparator{nullptr};
     QLabel *m_trimLabel;
     QLabel *m_ramStatusLabel{nullptr};
+    QLabel *m_ramProgressLabel{nullptr};
+    QLabel *m_ramWarningIcon{nullptr};
+    QTimer *m_ramNoticeTimer{nullptr};
     QActionGroup *m_scaleGroup;
     ToolType::ProjectTool m_activeTool;
     /** @brief Store latest mouse position in timeline. */

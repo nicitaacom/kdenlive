@@ -96,10 +96,13 @@ public Q_SLOTS:
     void refreshProjectRange(QPair<int, int> range, bool forceRefresh = false);
     void refreshClipMonitor(bool directUpdate = false);
     /** @brief Display the processed timeline in the one visible Clip Monitor. */
-    void syncCompactClipPosition(int timelinePosition, bool forceProducerRebind = false);
-
+    void syncCompactClipPosition(int timelinePosition);
+    bool bindCompactTimeline(int timelinePosition);
+    Monitor *timelineMonitor() const;
+    void refreshTimelinePreview();
     /** @brief Stop both preview consumers before the project is torn down. */
     void stopConsumers();
+
     /** @brief Switch current monitor to fullscreen. */
     void slotSwitchFullscreen();
 
@@ -162,7 +165,6 @@ private:
     Monitor *m_clipMonitor{nullptr};
     Monitor *m_projectMonitor{nullptr};
     bool m_compactTimelinePreview{false};
-    QUuid m_compactTimelineUuid;
     AbstractMonitor *m_activeMonitor{nullptr};
     QList<AbstractMonitor *> m_monitorsList;
     KDualAction *m_muteAction;

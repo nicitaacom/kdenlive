@@ -13,6 +13,7 @@
 #include "kdenlivesettings.h"
 #include "mainwindow.h"
 #include "timeline2/model/timelineitemmodel.hpp"
+#include "utils/rampreviewmemory.h"
 #include "xml/xml.hpp"
 
 #include <KLocalizedString>
@@ -23,31 +24,21 @@
 #include <QMutexLocker>
 #include <QSaveFile>
 #include <QStandardPaths>
-#include <QStorageInfo>
 #include <QTemporaryDir>
 #include <QRegularExpression>
+#include <limits>
 
 #if defined(Q_OS_LINUX)
 #include <cerrno>
 #include <csignal>
-#include <limits>
 #include <unistd.h>
 #endif
 
 namespace {
-qint64 availablePhysicalMemory()
+qint64 projectFrameBytes()
 {
-#if defined(Q_OS_LINUX)
-    QFile memoryInfo(QStringLiteral("/proc/meminfo"));
-    if (memoryInfo.open(QIODevice::ReadOnly)) {
-        for (const QByteArray &line : memoryInfo.readAll().split('\n')) {
-            if (line.startsWith("MemAvailable:")) {
-                return line.mid(sizeof("MemAvailable:") - 1).trimmed().split(' ').first().toLongLong() * 1024;
-            }
-        }
-    }
-#endif
-    return 0;
+    const QSize size = pCore->getCurrentFrameSize();
+    return qint64(size.width()) * size.height() * 4;
 }
 
 void cleanupAbandonedRamPreviews()
@@ -82,6 +73,26 @@ PreviewManager::PreviewManager(Mlt::Tractor *tractor, QUuid uuid, QObject *paren
     , m_previewTrackIndex(-1)
     , m_initialized(false)
 {
+    m_ramProgressTimer.setInterval(100);
+    m_ramProgressTimer.setTimerType(Qt::PreciseTimer);
+    connect(&m_ramProgressTimer, &QTimer::timeout, this, &PreviewManager::publishRamProgress);
+    connect(&m_ramProcess, &QProcess::readyReadStandardError, this, &PreviewManager::readRamOutput);
+    connect(&m_ramProcess, &QProcess::started, this, [this]() {
+        if (m_ramStopping) {
+            m_ramProcess.kill();
+        }
+    });
+    connect(&m_ramProcess, &QProcess::finished, this, &PreviewManager::finishRamProcess);
+    connect(&m_ramProcess, &QProcess::errorOccurred, this, [this](QProcess::ProcessError error) {
+        if (error == QProcess::FailedToStart) {
+            finishRamProcess(-1, QProcess::CrashExit);
+        }
+    });
+    connect(&m_previewProcess, &QProcess::errorOccurred, this, [this](QProcess::ProcessError error) {
+        if (error == QProcess::FailedToStart && m_pendingRamPreview) {
+            QTimer::singleShot(0, this, &PreviewManager::startPendingRamPreview);
+        }
+    });
     m_previewGatherTimer.setSingleShot(true);
     m_previewGatherTimer.setInterval(200);
     QObject::connect(&m_previewProcess, QOverload<int, QProcess::ExitStatus>::of(&QProcess::finished), this, &PreviewManager::processEnded);
@@ -101,7 +112,13 @@ PreviewManager::PreviewManager(Mlt::Tractor *tractor, QUuid uuid, QObject *paren
 
 PreviewManager::~PreviewManager()
 {
-    clearRamPreview();
+    blockSignals(true);
+    disconnect(&m_ramProcess, nullptr, this, nullptr);
+    clearRamCache(false);
+    if (m_ramProcess.state() != QProcess::NotRunning) {
+        m_ramProcess.kill();
+        m_ramProcess.waitForFinished();
+    }
     if (m_initialized) {
         abortRendering();
         if (m_undoDir.dirName() == QLatin1String("undo")) {
@@ -374,7 +391,7 @@ bool PreviewManager::loadParams()
 
 void PreviewManager::invalidatePreviews()
 {
-    if (m_ramActive) {
+    if (m_ramActive || m_pendingRamPreview) {
         clearRamPreview();
         pCore->currentDoc()->setModified(true);
         return;
@@ -502,7 +519,7 @@ void PreviewManager::doCleanupOldPreviews()
 
 void PreviewManager::clearPreviewRange(bool resetZones)
 {
-    if (m_ramActive) {
+    if (m_ramActive || m_pendingRamPreview) {
         clearRamPreview();
         return;
     }
@@ -563,7 +580,7 @@ void PreviewManager::clearPreviewRange(bool resetZones)
         m_tractor->unlock();
         Q_EMIT renderedChunksChanged();
         for (int frame : std::as_const(changedChunks)) {
-            Q_EMIT previewChunkChanged(frame);
+            Q_EMIT previewChunkChanged(frame, KdenliveSettings::timelinechunks());
         }
         m_previewGatherTimer.start();
         return true;
@@ -640,7 +657,7 @@ void PreviewManager::addPreviewRange(const QPoint zone, bool add)
             m_tractor->unlock();
             Q_EMIT renderedChunksChanged();
             for (int frame : std::as_const(changedChunks)) {
-                Q_EMIT previewChunkChanged(frame);
+                Q_EMIT previewChunkChanged(frame, KdenliveSettings::timelinechunks());
             }
             m_previewGatherTimer.start();
             if (isRendering || KdenliveSettings::autopreview()) {
@@ -658,12 +675,22 @@ void PreviewManager::addPreviewRange(const QPoint zone, bool add)
 
 void PreviewManager::abortRendering()
 {
+    if (m_pendingRamPreview || m_ramProgress >= 0) {
+        const QString message = i18n("RAM preview cancelled");
+        if (m_pendingRamPreview) {
+            m_pendingRamPreview.reset();
+            Q_EMIT ramPreviewNotice(message, true);
+        } else {
+            stopRamProcess(message);
+        }
+        return;
+    }
     if (m_previewProcess.state() == QProcess::NotRunning) {
         return;
     }
     // Don't display error message on voluntary abort
     m_warnOnCrash = false;
-    Q_EMIT abortPreview();
+    m_previewProcess.kill();
     m_previewProcess.waitForFinished();
     if (m_previewProcess.state() != QProcess::NotRunning) {
         m_previewProcess.kill();
@@ -675,40 +702,51 @@ void PreviewManager::abortRendering()
 
 bool PreviewManager::hasDefinedRange() const
 {
-    return (!m_renderedChunks.isEmpty() || !m_dirtyChunks.isEmpty());
+    return (m_ramRenderedEnd > m_ramZoneStart || !m_renderedChunks.isEmpty() || !m_dirtyChunks.isEmpty());
 }
 
 void PreviewManager::clearRamPreview()
 {
+    clearRamCache(true);
+}
+
+void PreviewManager::clearRamCache(bool showNotice)
+{
+    const bool hadPreview = m_ramActive || m_pendingRamPreview.has_value();
+    m_pendingRamPreview.reset();
     if (!m_ramActive) {
+        if (showNotice && hadPreview) {
+            Q_EMIT ramPreviewNotice(i18n("RAM preview cleared"), true);
+        }
         return;
     }
-    m_previewTimer.stop();
-    m_previewGatherTimer.stop();
-    abortRendering();
-    const QList<int> oldChunks = m_ramChunkLengths.keys();
-    if (m_previewTrack) {
+
+    if (m_ramProcess.state() != QProcess::NotRunning) {
+        stopRamProcess(QString());
+    }
+    const int start = m_ramZoneStart;
+    const int length = m_ramRenderedEnd - start;
+    const qint64 released = m_ramUsedBytes;
+    if (m_previewTrack && length > 0) {
         m_tractor->lock();
         m_previewTrack->clear();
         m_tractor->unlock();
     }
-    m_renderedChunks.clear();
-    {
-        QMutexLocker lock(&m_dirtyMutex);
-        m_dirtyChunks.clear();
-        m_dirtyChunksToRemove.clear();
-    }
-    // The playlist must release its producers before the temporary files are removed.
     m_ramActive = false;
-    m_ramDir.reset();
-    m_ramChunkLengths.clear();
-    m_ramLimitBytes = 0;
     m_ramUsedBytes = 0;
     m_ramZoneStart = m_ramRequestedEnd = m_ramPlannedEnd = m_ramRenderedEnd = -1;
-    Q_EMIT dirtyChunksChanged();
-    Q_EMIT renderedChunksChanged();
-    for (int frame : oldChunks) {
-        Q_EMIT previewChunkChanged(frame);
+    m_ramChunkLengths.clear();
+    if (!m_ramStopping) {
+        m_ramDir.reset();
+    }
+    Q_EMIT ramPreviewRangeChanged();
+    if (length > 0) {
+        Q_EMIT previewChunkChanged(start, length);
+    }
+    if (showNotice) {
+        Q_EMIT ramPreviewNotice(released ? i18n("RAM preview cleared · %1 MiB released", QLocale().toString(double(released) / RamPreviewMemory::MiB, 'f', 1))
+                                         : i18n("RAM preview cleared"),
+                                true);
     }
 }
 
@@ -717,35 +755,61 @@ bool PreviewManager::startRamPreviewRender(const QPoint &zone, int limitMB)
 #if !defined(Q_OS_LINUX)
     Q_UNUSED(zone)
     Q_UNUSED(limitMB)
-    pCore->displayMessage(i18n("RAM preview currently requires Linux shared memory"), ErrorMessage);
+    Q_EMIT ramPreviewNotice(i18n("RAM preview requires Linux shared memory"), true);
     return false;
 #else
-    if (!m_previewTrack || zone.x() < 0 || zone.y() <= zone.x() || limitMB <= 0) {
-        pCore->displayMessage(i18n("Set a valid timeline In and Out zone before rendering to RAM"), ErrorMessage);
+    if (!m_previewTrack || zone.x() < 0 || zone.y() <= zone.x()) {
+        Q_EMIT ramPreviewNotice(i18n("Set a valid timeline In and Out zone before rendering to RAM"), true);
         return false;
     }
-    // Reclaim the previous cache before measuring available memory for its replacement.
-    clearRamPreview();
-    abortRendering();
+    m_previewTimer.stop();
+    m_previewGatherTimer.stop();
+    clearRamCache(false);
+    m_pendingRamPreview = RamRequest{zone, limitMB};
+    if (m_previewProcess.state() != QProcess::NotRunning) {
+        m_warnOnCrash = false;
+        m_previewProcess.kill();
+        return true;
+    }
+    return m_ramStopping || startPendingRamPreview();
+#endif
+}
+
+bool PreviewManager::startPendingRamPreview()
+{
+    if (!m_pendingRamPreview || m_ramStopping || m_previewProcess.state() != QProcess::NotRunning) {
+        return false;
+    }
+    const RamRequest request = *m_pendingRamPreview;
+    m_pendingRamPreview.reset();
     cleanupAbandonedRamPreviews();
-    const QStorageInfo storage(QStringLiteral("/dev/shm"));
-    const qint64 physicalAvailable = availablePhysicalMemory();
-    constexpr qint64 reserve = 1024LL * 1024 * 1024;
-    if (!storage.isValid() || storage.fileSystemType() != QByteArrayLiteral("tmpfs") || physicalAvailable <= reserve) {
-        pCore->displayMessage(i18n("RAM preview needs available shared and system memory"), ErrorMessage);
-        return false;
-    }
-    const qint64 budget = std::min({qint64(limitMB) * 1024 * 1024, std::max(qint64(0), storage.bytesAvailable() - reserve), physicalAvailable - reserve});
-    const qint64 frameBytes = qint64(pCore->getProjectProfile().width()) * pCore->getProjectProfile().height() * 4;
-    constexpr qint64 chunkOverhead = 1024 * 1024;
-    if (frameBytes <= 0 || budget < frameBytes + chunkOverhead) {
-        pCore->displayMessage(i18n("The RAM preview limit is too small for one project frame"), ErrorMessage);
+    m_ramLimitBytes = qint64(request.limitMB) * RamPreviewMemory::MiB;
+    const auto memory = RamPreviewMemory::read(m_ramLimitBytes);
+    const qint64 frameBytes = projectFrameBytes();
+    const qint64 minimumBytes = frameBytes + RamPreviewMemory::chunkOverhead;
+    if (frameBytes <= 0 || memory.budget() < minimumBytes) {
+        QString message;
+        if (memory.limit <= memory.available()) {
+            message = i18n("RAM preview limit is too small for one frame");
+        } else if (memory.sharedMemory <= memory.usableRam()) {
+            message = i18n("Shared memory too low for one frame");
+        } else {
+            message = i18n("Available RAM too low for one frame");
+        }
+        Q_EMIT ramPreviewNotice(message, true);
         return false;
     }
 
-    // A new Ctrl+B replaces the old preview; keep no references to the old RAM files.
-    m_previewTimer.stop();
-    m_previewGatherTimer.stop();
+    m_ramDir = std::make_unique<QTemporaryDir>(QStringLiteral("/dev/shm/kdenlive-ram-preview-%1-XXXXXX").arg(QCoreApplication::applicationPid()));
+    const QDir directory(m_ramDir->path());
+    const QString scene = directory.filePath(QStringLiteral("preview.mlt"));
+    if (!m_ramDir->isValid()) {
+        m_ramDir.reset();
+        Q_EMIT ramPreviewNotice(i18n("Could not create the RAM preview directory"), true);
+        return false;
+    }
+
+    const bool hadDiskPreview = !m_renderedChunks.isEmpty();
     m_tractor->lock();
     m_previewTrack->clear();
     m_tractor->unlock();
@@ -755,127 +819,285 @@ bool PreviewManager::startRamPreviewRender(const QPoint &zone, int limitMB)
         m_dirtyChunks.clear();
         m_dirtyChunksToRemove.clear();
     }
-    m_ramDir = std::make_unique<QTemporaryDir>(QStringLiteral("/dev/shm/kdenlive-ram-preview-%1-XXXXXX").arg(QCoreApplication::applicationPid()));
-    if (!m_ramDir->isValid()) {
-        m_ramDir.reset();
-        pCore->displayMessage(i18n("Cannot create the RAM preview directory"), ErrorMessage);
-        return false;
-    }
-    m_ramActive = true;
-    m_ramZoneStart = zone.x();
-    m_ramRequestedEnd = zone.y();
-    m_ramLimitBytes = budget;
-    m_ramUsedBytes = 0;
-    m_ramRenderedEnd = zone.x();
-    m_ramChunkLengths.clear();
-    qint64 reservedBytes = 0;
-    for (int frame = zone.x(); frame < zone.y();) {
-        const qint64 remaining = budget - reservedBytes - chunkOverhead;
-        const int length = int(std::min({qint64(KdenliveSettings::timelinechunks()), qint64(zone.y() - frame), remaining / frameBytes}));
-        if (length <= 0) {
-            break;
-        }
-        m_ramChunkLengths.insert(frame, length);
-        m_dirtyChunks << frame;
-        reservedBytes += qint64(length) * frameBytes + chunkOverhead;
-        frame += length;
-    }
-    m_ramPlannedEnd = m_ramZoneStart;
-    for (auto it = m_ramChunkLengths.cbegin(); it != m_ramChunkLengths.cend(); ++it) {
-        m_ramPlannedEnd = std::max(m_ramPlannedEnd, it.key() + it.value());
-    }
     Q_EMIT renderedChunksChanged();
     Q_EMIT dirtyChunksChanged();
-    pCore->displayMessage(i18n("Rendering timeline frames %1–%2 to RAM (limit %3 MiB)", m_ramZoneStart, m_ramPlannedEnd - 1, limitMB), InformationMessage);
-    startPreviewRender();
+    if (hadDiskPreview) {
+        Q_EMIT previewChunkChanged(0, std::numeric_limits<int>::max());
+    }
+    if (!writeScene(directory, scene)) {
+        m_ramDir.reset();
+        Q_EMIT ramPreviewNotice(i18n("Could not prepare the RAM preview"), true);
+        return false;
+    }
+
+    m_ramActive = true;
+    m_ramZoneStart = request.zone.x();
+    m_ramRequestedEnd = request.zone.y();
+    m_ramRenderedEnd = m_ramPlannedEnd = m_ramZoneStart;
+    m_ramUsedBytes = 0;
+    m_ramOutput.clear();
+    m_errorLog.clear();
+    m_ramStopMessage.clear();
+    m_ramProgress = 0;
+    m_ramReceivedFrames = m_ramProgressFrames = 0;
+
+    qint64 remaining = memory.budget();
+    QStringList chunks;
+    const int chunkSize = std::max(1, KdenliveSettings::timelinechunks());
+    while (remaining >= minimumBytes && m_ramPlannedEnd < m_ramRequestedEnd) {
+        const int length = int(std::min({qint64(chunkSize), qint64(m_ramRequestedEnd - m_ramPlannedEnd),
+                                         (remaining - RamPreviewMemory::chunkOverhead) / frameBytes}));
+        m_ramChunkLengths.insert(m_ramPlannedEnd, length);
+        chunks << QStringLiteral("%1:%2").arg(m_ramPlannedEnd).arg(length);
+        remaining -= qint64(length) * frameBytes + RamPreviewMemory::chunkOverhead;
+        m_ramPlannedEnd += length;
+    }
+    Q_EMIT ramPreviewRangeChanged();
+    Q_EMIT ramPreviewProgressChanged();
+    const QStringList args{QStringLiteral("preview-ram-chunks"), scene, directory.absolutePath(), chunks.join(QLatin1Char(',')),
+                           QStringLiteral("0"), pCore->getCurrentProfilePath(), QStringLiteral("nut"),
+                           QStringLiteral("f=nut vcodec=rawvideo pix_fmt=bgra an=1 audio_off=1 real_time=-1")};
+    m_ramProgressTimer.start();
+    startRenderer(m_ramProcess, args);
     return true;
-#endif
+}
+
+QVariantList PreviewManager::ramPreviewRange() const
+{
+    return {m_ramZoneStart, m_ramRenderedEnd, m_ramPlannedEnd};
+}
+
+int PreviewManager::ramPreviewProgress() const
+{
+    return m_ramProgress;
+}
+
+qreal PreviewManager::ramChunkProgress() const
+{
+    const int length = m_ramChunkLengths.value(workingPreview);
+    return length > 0 ? qreal(m_ramProgressFrames) / length : 0;
+}
+
+int PreviewManager::workingPreviewLength() const
+{
+    return m_ramChunkLengths.value(workingPreview, KdenliveSettings::timelinechunks());
+}
+
+void PreviewManager::publishRamProgress()
+{
+    if (m_ramReceivedFrames != m_ramProgressFrames) {
+        m_ramProgressFrames = m_ramReceivedFrames;
+        Q_EMIT ramChunkProgressChanged();
+    }
+    const int completed = m_ramRenderedEnd - m_ramZoneStart + m_ramReceivedFrames;
+    const int progress = int(std::min<qint64>(100, qint64(100) * completed / (m_ramPlannedEnd - m_ramZoneStart)));
+    if (progress != m_ramProgress) {
+        m_ramProgress = progress;
+        Q_EMIT ramPreviewProgressChanged();
+    }
+    const auto memory = RamPreviewMemory::read(m_ramLimitBytes);
+    if (m_ramRenderedEnd < m_ramPlannedEnd && memory.available() < RamPreviewMemory::chunkOverhead) {
+        stopRamProcess(i18n("RAM preview stopped · low memory"));
+    }
+}
+
+void PreviewManager::stopRamProcess(const QString &message)
+{
+    m_ramProgressTimer.stop();
+    if (m_ramProgress >= 0) {
+        m_ramProgress = -1;
+        workingPreview = -1;
+        Q_EMIT workingPreviewChanged();
+        Q_EMIT ramPreviewProgressChanged();
+    }
+    if (m_ramProcess.state() != QProcess::NotRunning) {
+        m_ramStopMessage = message;
+        m_ramStopping = true;
+        m_ramProcess.kill();
+    }
+}
+
+void PreviewManager::readRamOutput()
+{
+    m_ramOutput += m_ramProcess.readAllStandardError();
+    if (m_ramStopping || !m_ramActive) {
+        m_ramOutput.clear();
+        return;
+    }
+    while (const auto newline = m_ramOutput.indexOf('\n') + 1) {
+        const QByteArray line = m_ramOutput.left(newline).trimmed();
+        m_ramOutput.remove(0, newline);
+        if (line == "RAM_LOW_MEMORY") {
+            m_ramStopMessage = i18n("RAM preview stopped · low memory");
+        } else if (line.startsWith("START:")) {
+            workingPreview = line.mid(6).toInt();
+            m_ramReceivedFrames = m_ramProgressFrames = 0;
+            Q_EMIT workingPreviewChanged();
+            Q_EMIT ramChunkProgressChanged();
+        } else if (line.startsWith("FRAMES:")) {
+            m_ramReceivedFrames = qBound(0, line.mid(7).toInt(), m_ramChunkLengths.value(workingPreview));
+        } else if (line.startsWith("DONE:")) {
+            if (!cacheRamChunk(line.mid(5).toInt())) {
+                m_ramStopMessage = i18n("RAM preview could not finish the current chunk");
+                stopRamProcess(m_ramStopMessage);
+                break;
+            }
+            workingPreview = -1;
+            m_ramReceivedFrames = m_ramProgressFrames = 0;
+            Q_EMIT workingPreviewChanged();
+        } else if (m_errorLog.size() < 16384) {
+            m_errorLog += QString::fromLocal8Bit(line) + QLatin1Char('\n');
+        }
+    }
+}
+
+bool PreviewManager::cacheRamChunk(int frame)
+{
+    const int length = m_ramChunkLengths.value(frame);
+    if (frame != m_ramRenderedEnd || length <= 0 || !m_previewTrack || !m_previewTrack->is_blank_at(frame)) {
+        return false;
+    }
+    const QString file = QDir(m_ramDir->path()).filePath(QStringLiteral("%1.nut").arg(frame));
+    const qint64 size = QFileInfo(file).size();
+    auto &profile = pCore->getProjectProfile();
+    const qint64 frameBytes = projectFrameBytes();
+    if (size < qint64(length) * frameBytes || size > m_ramLimitBytes - m_ramUsedBytes) {
+        qCWarning(KDENLIVE_LOG) << "Unexpected RAM preview file size" << size << "for" << length << "frames at" << frameBytes << "bytes per frame";
+        return false;
+    }
+    Mlt::Producer producer(profile, QStringLiteral("avformat:%1").arg(file).toUtf8().constData());
+    if (!producer.is_valid()) {
+        qCWarning(KDENLIVE_LOG) << "Cannot open RAM preview file" << file;
+        return false;
+    }
+    // The renderer verifies the frame count. Raw NUT duration is derived from
+    // timestamps and may round differently from the planned frame range.
+    producer.set("length", length);
+    producer.set("out", length - 1);
+    producer.set("mlt_service", "avformat-novalidate");
+    m_tractor->lock();
+    const int clipIndex = m_previewTrack->insert_at(frame, &producer, 1);
+    m_previewTrack->consolidate_blanks();
+    m_tractor->unlock();
+    if (clipIndex < 0) {
+        return false;
+    }
+    m_ramUsedBytes += size;
+    m_ramRenderedEnd = frame + length;
+    Q_EMIT ramPreviewRangeChanged();
+    Q_EMIT previewChunkChanged(frame, length);
+    return true;
+}
+
+void PreviewManager::finishRamProcess(int exitCode, QProcess::ExitStatus status)
+{
+    readRamOutput();
+    m_ramStopping = false;
+    stopRamProcess(QString());
+    if (m_ramActive && !m_pendingRamPreview) {
+        const bool failed = status != QProcess::NormalExit || exitCode != 0 || m_ramRenderedEnd < m_ramPlannedEnd;
+        const bool partial = m_ramRenderedEnd < m_ramRequestedEnd;
+        const QString message = !m_ramStopMessage.isEmpty() ? m_ramStopMessage : failed ? i18n("RAM preview rendering failed")
+                                                                                       : i18n("RAM preview ready");
+        if (failed && m_ramStopMessage.isEmpty()) {
+            qCWarning(KDENLIVE_LOG).noquote() << m_ramProcess.errorString() << m_errorLog;
+        }
+        const QDir directory(m_ramDir->path());
+        for (auto it = m_ramChunkLengths.cbegin(); it != m_ramChunkLengths.cend(); ++it) {
+            if (it.key() >= m_ramRenderedEnd) {
+                QFile::remove(directory.filePath(QStringLiteral("%1.nut").arg(it.key())));
+            }
+        }
+        QFile::remove(directory.filePath(QStringLiteral("preview.mlt")));
+        m_ramPlannedEnd = m_ramRenderedEnd;
+        Q_EMIT ramPreviewRangeChanged();
+        const int cachedFrames = m_ramRenderedEnd - m_ramZoneStart;
+        const QString notice = partial ? i18n("%1 · %2 of %3 frames cached", message, cachedFrames, m_ramRequestedEnd - m_ramZoneStart)
+                                       : i18n("%1 · %2 frames cached", message, cachedFrames);
+        Q_EMIT ramPreviewNotice(notice, failed || partial);
+    } else {
+        m_ramDir.reset();
+    }
+    m_ramStopMessage.clear();
+    if (m_pendingRamPreview) {
+        QTimer::singleShot(0, this, &PreviewManager::startPendingRamPreview);
+    }
+}
+
+bool PreviewManager::writeScene(const QDir &dir, const QString &scene)
+{
+    if (!KdenliveSettings::proxypreview() && pCore->currentDoc()->useProxy()) {
+        const QString playlist = pCore->projectItemModel()->sceneList(dir.absolutePath(), QString(), m_tractor, -1).first;
+        QDomDocument doc;
+        doc.setContent(playlist);
+        KdenliveDoc::useOriginals(doc);
+        return Xml::docContentToFile(doc, scene);
+    }
+    pCore->currentDoc()->getTimeline(m_uuid)->sceneList(dir.absolutePath(), scene);
+    return QFileInfo(scene).size() > 0;
 }
 
 void PreviewManager::startPreviewRender()
 {
     QMutexLocker lock(&m_previewMutex);
-    if (!m_dirtyChunks.isEmpty()) {
-        // Abort any rendering
-        abortRendering();
-        m_waitingThumbs.clear();
-        // clear log
-        m_errorLog.clear();
-        const QDir renderDir(m_ramActive ? m_ramDir->path() : m_cacheDir.absolutePath());
-        const QString sceneList = renderDir.absoluteFilePath(QStringLiteral("preview.mlt"));
-        if (!KdenliveSettings::proxypreview() && pCore->currentDoc()->useProxy()) {
-            const QString playlist =
-                pCore->projectItemModel()->sceneList(renderDir.absolutePath(), QString(), pCore->currentDoc()->getTimeline(m_uuid)->tractor(), -1).first;
-            QDomDocument doc;
-            doc.setContent(playlist);
-            KdenliveDoc::useOriginals(doc);
-            if (!Xml::docContentToFile(doc, sceneList)) {
-                return;
-            }
-        } else {
-            pCore->currentDoc()->getTimeline(m_uuid)->sceneList(renderDir.absolutePath(), sceneList);
-        }
+    if (m_ramActive || m_pendingRamPreview || m_dirtyChunks.isEmpty()) {
+        return;
+    }
+    abortRendering();
+    m_waitingThumbs.clear();
+    m_errorLog.clear();
+    const QString scene = m_cacheDir.absoluteFilePath(QStringLiteral("preview.mlt"));
+    if (writeScene(m_cacheDir, scene)) {
         m_previewTimer.stop();
-        doPreviewRender(sceneList);
+        doPreviewRender(scene);
     }
 }
 
 void PreviewManager::receivedStderr()
 {
-    QStringList resultList = QString::fromLocal8Bit(m_previewProcess.readAllStandardError()).split(QLatin1Char('\n'), Qt::SkipEmptyParts);
-    for (auto &result : resultList) {
+    const QStringList results = QString::fromLocal8Bit(m_previewProcess.readAllStandardError()).split(QLatin1Char('\n'), Qt::SkipEmptyParts);
+    for (const QString &result : results) {
         if (result.startsWith(QLatin1String("START:"))) {
             if (m_previewProcess.state() == QProcess::Running) {
-                workingPreview = result.section(QLatin1String("START:"), 1).simplified().toInt();
+                workingPreview = result.mid(6).trimmed().toInt();
                 Q_EMIT workingPreviewChanged();
             }
         } else if (result.startsWith(QLatin1String("DONE:"))) {
-            int chunk = result.section(QLatin1String("DONE:"), 1).simplified().toInt();
-            m_processedChunks++;
-            QString fileName = QStringLiteral("%1.%2").arg(chunk).arg(m_ramActive ? QStringLiteral("nut") : m_extension);
-            const QDir renderDir(m_ramActive ? m_ramDir->path() : m_cacheDir.absolutePath());
-            Q_EMIT previewRender(chunk, renderDir.absoluteFilePath(fileName), 1000 * m_processedChunks / m_chunksToRender);
+            const int chunk = result.mid(5).trimmed().toInt();
+            const QString fileName = QStringLiteral("%1.%2").arg(chunk).arg(m_extension);
+            Q_EMIT previewRender(chunk, m_cacheDir.absoluteFilePath(fileName), 1000 * ++m_processedChunks / m_chunksToRender);
         } else {
             m_errorLog.append(result);
         }
     }
 }
 
+void PreviewManager::startRenderer(QProcess &process, const QStringList &args)
+{
+    QProcessEnvironment env = QProcessEnvironment::systemEnvironment();
+    if (!KdenliveSettings::hwDecoding().isEmpty()) {
+        env.insert(QLatin1String("MLT_AVFORMAT_HWACCEL"), KdenliveSettings::hwDecoding());
+    }
+    process.setProcessEnvironment(env);
+    process.start(KdenliveSettings::kdenliverendererpath(), args);
+}
+
 void PreviewManager::doPreviewRender(const QString &scene)
 {
-    // initialize progress bar
     if (m_dirtyChunks.isEmpty()) {
         return;
     }
     QMutexLocker lock(&m_dirtyMutex);
     Q_ASSERT(m_previewProcess.state() == QProcess::NotRunning);
     std::sort(m_dirtyChunks.begin(), m_dirtyChunks.end(), chunkSort);
-    QStringList dirtyChunks;
-    if (m_ramActive) {
-        for (const QVariant &frame : std::as_const(m_dirtyChunks)) {
-            dirtyChunks << QStringLiteral("%1:%2").arg(frame.toInt()).arg(m_ramChunkLengths.value(frame.toInt()));
-        }
-    } else {
-        dirtyChunks = getCompressedList(m_dirtyChunks);
-    }
+    const QStringList dirtyChunks = getCompressedList(m_dirtyChunks);
     m_chunksToRender = m_dirtyChunks.count();
     m_processedChunks = 0;
-    int chunkSize = KdenliveSettings::timelinechunks();
-    QStringList args{m_ramActive ? QStringLiteral("preview-ram-chunks") : QStringLiteral("preview-chunks"),
-                     scene,
-                     m_ramActive ? m_ramDir->path() : m_cacheDir.absolutePath(),
-                     dirtyChunks.join(QLatin1Char(',')),
-                     QString::number(chunkSize - 1),
-                     pCore->getCurrentProfilePath(),
-                     m_ramActive ? QStringLiteral("nut") : m_extension,
-                     m_ramActive ? QStringLiteral("f=nut vcodec=rawvideo pix_fmt=bgra an=1 audio_off=1") : m_consumerParams.join(QLatin1Char(' '))};
+    const QStringList args{QStringLiteral("preview-chunks"), scene, m_cacheDir.absolutePath(), dirtyChunks.join(QLatin1Char(',')),
+                           QString::number(KdenliveSettings::timelinechunks() - 1), pCore->getCurrentProfilePath(), m_extension,
+                           m_consumerParams.join(QLatin1Char(' '))};
     pCore->currentDoc()->previewProgress(0);
-    QProcessEnvironment env = QProcessEnvironment::systemEnvironment();
-    if (!KdenliveSettings::hwDecoding().isEmpty()) {
-        env.insert(QLatin1String("MLT_AVFORMAT_HWACCEL"), KdenliveSettings::hwDecoding());
-        m_previewProcess.setProcessEnvironment(env);
-    }
-    m_previewProcess.start(KdenliveSettings::kdenliverendererpath(), args);
+    startRenderer(m_previewProcess, args);
     if (m_previewProcess.waitForStarted()) {
         qDebug() << " -  - -STARTING PREVIEW JOBS . . . STARTED: " << args;
     }
@@ -883,31 +1105,23 @@ void PreviewManager::doPreviewRender(const QString &scene)
 
 void PreviewManager::processEnded(int exitCode, QProcess::ExitStatus status)
 {
-    QDir renderDir(m_ramActive ? m_ramDir->path() : m_cacheDir.absolutePath());
-    const QString sceneList = renderDir.absoluteFilePath(QStringLiteral("preview.mlt"));
-    QFile::remove(sceneList);
-    if (pCore->window() && (status == QProcess::QProcess::CrashExit || exitCode != 0)) {
-        Q_EMIT previewRender(0, m_errorLog, -1);
+    QFile::remove(m_cacheDir.absoluteFilePath(QStringLiteral("preview.mlt")));
+    if (status == QProcess::CrashExit || exitCode != 0) {
+        if (pCore->window()) {
+            Q_EMIT previewRender(0, m_errorLog, -1);
+        }
         if (workingPreview >= 0) {
-            const QString fileName = QStringLiteral("%1.%2").arg(workingPreview).arg(m_ramActive ? QStringLiteral("nut") : m_extension);
-            if (renderDir.exists(fileName)) {
-                renderDir.remove(fileName);
-            }
+            m_cacheDir.remove(QStringLiteral("%1.%2").arg(workingPreview).arg(m_extension));
         }
     } else {
-        // Normal exit and exit code 0: everything okay
         pCore->currentDoc()->previewProgress(1000);
-        if (m_ramActive) {
-            const QString statusText = m_ramRenderedEnd < m_ramRequestedEnd ? i18n("RAM limit reached; cached timeline frames %1–%2 (%3 MiB)", m_ramZoneStart,
-                                                                                 m_ramRenderedEnd - 1, m_ramUsedBytes / (1024 * 1024))
-                                                                           : i18n("RAM preview ready: timeline frames %1–%2 (%3 MiB)", m_ramZoneStart,
-                                                                                  m_ramRenderedEnd - 1, m_ramUsedBytes / (1024 * 1024));
-            pCore->displayMessage(statusText, InformationMessage);
-        }
     }
     workingPreview = -1;
     m_warnOnCrash = true;
     Q_EMIT workingPreviewChanged();
+    if (m_pendingRamPreview) {
+        QTimer::singleShot(0, this, &PreviewManager::startPendingRamPreview);
+    }
 }
 
 void PreviewManager::slotProcessDirtyChunks()
@@ -942,9 +1156,8 @@ void PreviewManager::slotRemoveInvalidUndo(int ix)
 
 void PreviewManager::invalidatePreview(int startFrame, int endFrame)
 {
-    if (m_ramActive) {
+    if (m_ramActive || m_pendingRamPreview) {
         clearRamPreview();
-        pCore->displayMessage(i18n("RAM preview cleared after timeline edit; selected zone remains marked"), InformationMessage);
         return;
     }
     if (m_previewTrack == nullptr) {
@@ -1006,7 +1219,7 @@ void PreviewManager::invalidatePreview(int startFrame, int endFrame)
         if (!changedChunks.isEmpty()) {
             Q_EMIT renderedChunksChanged();
             for (int frame : std::as_const(changedChunks)) {
-                Q_EMIT previewChunkChanged(frame);
+                Q_EMIT previewChunkChanged(frame, KdenliveSettings::timelinechunks());
             }
         }
         if (chunksChanged) {
@@ -1047,7 +1260,7 @@ void PreviewManager::reloadChunks(const QVariantList &chunks)
     m_previewTrack->consolidate_blanks();
     m_tractor->unlock();
     for (int frame : std::as_const(changedChunks)) {
-        Q_EMIT previewChunkChanged(frame);
+        Q_EMIT previewChunkChanged(frame, KdenliveSettings::timelinechunks());
     }
 }
 
@@ -1073,49 +1286,23 @@ void PreviewManager::gotPreviewRender(int frame, const QString &file, int progre
         }
         return;
     }
-    if (m_ramActive) {
-        const qint64 fileBytes = QFileInfo(file).size();
-        const qint64 frameBytes = qint64(pCore->getProjectProfile().width()) * pCore->getProjectProfile().height() * 4;
-        if (!m_ramChunkLengths.contains(frame) || fileBytes < qint64(m_ramChunkLengths.value(frame)) * frameBytes ||
-            fileBytes > m_ramLimitBytes - m_ramUsedBytes) {
-            QFile::remove(file);
-            abortRendering();
-            pCore->displayMessage(i18n("RAM preview stopped at its memory limit"), ErrorMessage);
-            return;
-        }
-    }
     if (m_previewTrack->is_blank_at(frame)) {
         Mlt::Producer prod(pCore->getProjectProfile(), QStringLiteral("avformat:%1").arg(file).toUtf8().constData());
-        const int expectedLength = m_ramActive ? m_ramChunkLengths.value(frame) : KdenliveSettings::timelinechunks();
-        const int detectedLength = prod.get_length();
-        // Raw NUT reports the last frame's timestamp as its duration, so MLT
-        // detects N-1 frames (zero for a one-frame chunk). The file-size check
-        // above confirms all BGRA frames were written before fixing the length.
-        const bool lengthMatches = detectedLength == expectedLength || (m_ramActive && detectedLength == expectedLength - 1);
-        if (m_ramActive && lengthMatches) {
-            prod.set("length", expectedLength);
-            prod.set("out", expectedLength - 1);
-        }
-        if (prod.is_valid() && lengthMatches && prod.get_length() == expectedLength) {
+        const int expectedLength = KdenliveSettings::timelinechunks();
+        if (prod.is_valid() && prod.get_length() == expectedLength) {
             m_dirtyMutex.lock();
             m_dirtyChunks.removeAll(QVariant(frame));
             m_dirtyMutex.unlock();
             m_renderedChunks << frame;
-            if (m_ramActive) {
-                m_ramUsedBytes += QFileInfo(file).size();
-                m_ramRenderedEnd = frame + m_ramChunkLengths.value(frame);
-            }
             prod.set("mlt_service", "avformat-novalidate");
             m_tractor->lock();
             m_previewTrack->insert_at(frame, &prod, 1);
             m_previewTrack->consolidate_blanks();
             m_tractor->unlock();
             Q_EMIT renderedChunksChanged();
-            Q_EMIT previewChunkChanged(frame);
+            Q_EMIT previewChunkChanged(frame, KdenliveSettings::timelinechunks());
             pCore->currentDoc()->previewProgress(progress);
-            if (!m_ramActive) {
-                pCore->currentDoc()->setModified(true);
-            }
+            pCore->currentDoc()->setModified(true);
         } else {
             qCDebug(KDENLIVE_LOG) << "* * * INVALID PROD: " << file;
             corruptedChunk(frame, file);
@@ -1134,11 +1321,7 @@ void PreviewManager::corruptedChunk(int frame, const QString &fileName)
         Q_EMIT workingPreviewChanged();
     }
     Q_EMIT previewRender(0, m_errorLog, -1);
-    if (m_ramActive) {
-        QFile::remove(fileName);
-    } else {
-        m_cacheDir.remove(fileName);
-    }
+    m_cacheDir.remove(fileName);
     if (!m_dirtyChunks.contains(frame)) {
         QMutexLocker lock(&m_dirtyMutex);
         m_dirtyChunks << frame;
@@ -1237,5 +1420,6 @@ int PreviewManager::addedTracks() const
 
 bool PreviewManager::isRunning() const
 {
-    return workingPreview >= 0 || m_previewProcess.state() != QProcess::NotRunning;
+    return workingPreview >= 0 || m_previewProcess.state() != QProcess::NotRunning || m_ramProcess.state() != QProcess::NotRunning
+        || m_pendingRamPreview.has_value();
 }

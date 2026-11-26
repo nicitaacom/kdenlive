@@ -5,6 +5,7 @@
 */
 
 #include "../src/lib/localeHandling.h"
+#include "../src/utils/rampreviewmemory.h"
 #include "kdenlive_renderer_debug.h"
 #include "mlt++/Mlt.h"
 #include "renderjob.h"
@@ -19,6 +20,8 @@
 #include <QImageReader>
 #include <QTemporaryFile>
 #include <QtGlobal>
+#include <chrono>
+#include <limits>
 
 QString getCIMltRepositoryPath()
 {
@@ -43,6 +46,29 @@ QString getCIMltRepositoryPath()
         return repositoryPath;
     }
     return {};
+}
+
+namespace {
+struct RamChunkProgress {
+    int frames = 0;
+    std::chrono::steady_clock::time_point lastUpdate{};
+};
+
+void reportRamFrame(mlt_properties, void *context, mlt_event_data)
+{
+    auto &progress = *static_cast<RamChunkProgress *>(context);
+    ++progress.frames;
+    const auto now = std::chrono::steady_clock::now();
+    if (now - progress.lastUpdate >= std::chrono::milliseconds(100)) {
+        fprintf(stderr, "FRAMES:%d\n", progress.frames);
+        progress.lastUpdate = now;
+    }
+}
+
+void renderFailed(mlt_properties, void *context, mlt_event_data)
+{
+    *static_cast<bool *>(context) = true;
+}
 }
 
 int main(int argc, char **argv)
@@ -150,8 +176,13 @@ int main(int argc, char **argv)
                 bool lengthOk = false;
                 const int start = pair.value(0).toInt(&startOk);
                 const int length = pair.value(1).toInt(&lengthOk);
-                if (pair.size() != 2 || !startOk || !lengthOk || start < 0 || length <= 0) {
+                if (pair.size() != 2 || !startOk || !lengthOk || start < 0 || length <= 0 || start > std::numeric_limits<int>::max() - length) {
                     fprintf(stderr, "INVALID RAM preview chunk: %s\n", chunk.toUtf8().constData());
+                    return 1;
+                }
+                const qint64 requiredBytes = qint64(profile.width()) * profile.height() * 4 * length + RamPreviewMemory::chunkOverhead;
+                if (RamPreviewMemory::read(requiredBytes).budget() < requiredBytes) {
+                    fprintf(stderr, "RAM_LOW_MEMORY\n");
                     return 1;
                 }
                 frame = QString::number(start);
@@ -202,9 +233,25 @@ int main(int argc, char **argv)
             cons->set("terminate_on_pause", 1);
             cons->connect(*playlst);
             playlst.reset();
-            cons->run();
+            RamChunkProgress progress;
+            bool failed = false;
+            QScopedPointer<Mlt::Event> frameEvent;
+            QScopedPointer<Mlt::Event> fatalEvent;
+            if (ramChunks) {
+                frameEvent.reset(cons->listen("consumer-frame-show", &progress, reportRamFrame));
+                fatalEvent.reset(cons->listen("consumer-fatal-error", &failed, renderFailed));
+            }
+            const int result = cons->run();
             cons->stop();
             cons->purge();
+            if (ramChunks && (result != 0 || failed || progress.frames != lastFrameOffset + 1)) {
+                if (RamPreviewMemory::read(RamPreviewMemory::chunkOverhead).budget() < RamPreviewMemory::chunkOverhead) {
+                    fprintf(stderr, "RAM_LOW_MEMORY\n");
+                } else {
+                    fprintf(stderr, "RAM preview chunk %d processed %d of %d frames\n", frame.toInt(), progress.frames, lastFrameOffset + 1);
+                }
+                return 1;
+            }
             fprintf(stderr, "DONE:%d \n", frame.toInt());
         }
         // Mlt::Factory::close();

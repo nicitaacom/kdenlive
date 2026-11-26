@@ -42,6 +42,9 @@ class TimelineController : public QObject
     Q_PROPERTY(bool previewDisabled READ previewDisabled NOTIFY previewDisabledStateChanged)
     Q_PROPERTY(QVariantList masterEffectZones MEMBER m_masterEffectZones NOTIFY masterZonesChanged)
     Q_PROPERTY(int workingPreview READ workingPreview NOTIFY workingPreviewChanged)
+    Q_PROPERTY(int workingPreviewLength READ workingPreviewLength NOTIFY workingPreviewChanged)
+    Q_PROPERTY(QVariantList ramPreviewRange READ ramPreviewRange NOTIFY ramPreviewRangeChanged)
+    Q_PROPERTY(qreal ramChunkProgress READ ramChunkProgress NOTIFY ramChunkProgressChanged)
     Q_PROPERTY(bool useRuler READ useRuler NOTIFY useRulerChanged)
     Q_PROPERTY(int activeTrack READ activeTrack WRITE setActiveTrack NOTIFY activeTrackChanged)
     Q_PROPERTY(QString audioZoomText READ audioZoomText NOTIFY audioZoomTextChanged)
@@ -655,6 +658,10 @@ public:
     /** @brief returns the frame currently processed by timeline preview, -1 if none
      */
     int workingPreview() const;
+    int workingPreviewLength() const;
+    QVariantList ramPreviewRange() const;
+    int ramPreviewProgress() const;
+    qreal ramChunkProgress() const;
 
     /** @brief Return true if we want to use timeline ruler zone for editing */
     bool useRuler() const;
@@ -815,7 +822,7 @@ private Q_SLOTS:
     /** @brief An operation was attempted on a locked track, animate lock icon to make user aware */
     void slotFlashLock(int trackId);
     void initializePreview();
-    void refreshPreviewChunk(int frame);
+    void refreshPreviewChunk(int frame, int length);
     /** @brief Display the active subtitle mode in subtitle track combobox. */
     void loadSubtitleIndex();
 
@@ -915,6 +922,10 @@ Q_SIGNALS:
     void dirtyChunksChanged();
     void renderedChunksChanged();
     void workingPreviewChanged();
+    void ramPreviewRangeChanged();
+    void ramPreviewProgressChanged();
+    void ramChunkProgressChanged();
+    void ramPreviewNotice(const QString &message, bool warning);
     void previewDisabledStateChanged();
     /** @brief Refresh the displayed frame and discard queued frames after toggling previews. */
     void previewRefreshRequested(bool directUpdate, bool slowRefresh);

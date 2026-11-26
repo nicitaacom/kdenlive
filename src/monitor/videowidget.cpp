@@ -754,6 +754,11 @@ int VideoWidget::setProducer(const std::shared_ptr<Mlt::Producer> &producer, boo
     return error;
 }
 
+bool VideoWidget::usesProducer(Mlt::Producer &producer) const
+{
+    return m_producer && m_producer->get_producer() == producer.get_producer();
+}
+
 bool VideoWidget::isPaused() const
 {
     return m_producer && qAbs(m_producer->get_speed()) < 0.1;
@@ -765,6 +770,9 @@ void VideoWidget::pause()
     if (m_producer && (!isPaused() || (m_maxProducerPosition - position < 25))) {
         Q_EMIT paused();
         setProducerSpeed(0);
+        if (pCore->closing) {
+            return;
+        }
         if (m_consumer && m_consumer->is_valid()) {
             m_consumer->set("volume", 0);
             m_producer->seek(position);
@@ -1373,7 +1381,7 @@ void VideoWidget::switchRecordState(bool on)
 
 void VideoWidget::startConsumer()
 {
-    if (m_consumer == nullptr) {
+    if (pCore->closing || m_consumer == nullptr) {
         return;
     }
     if (!restartConsumer()) {

@@ -10,6 +10,7 @@ SPDX-License-Identifier: GPL-3.0-only OR LicenseRef-KDE-Accepted-GPL
 #include "dialogs/wizard.h"
 #include "doc/kdenlivedoc.h"
 #include "filefilter.h"
+#include "kddocksetup.h"
 #include "kdenlivesettings.h"
 #include "mainwindow.h"
 #include "monitor/monitor.h"
@@ -1454,7 +1455,7 @@ void KdenliveSettingsDialog::updateSettings()
         KdenliveSettings::setTabposition(m_configMisc.kcfg_tabposition->currentIndex());
         // Reload layout to make it happen
         KDDockWidgets::LayoutSaver dockLayout(KDDockWidgets::RestoreOption_AbsoluteFloatingDockWindows);
-        const QByteArray layoutData = dockLayout.serializeLayout();
+        const QByteArray layoutData = serializeDockLayout(KDDockWidgets::RestoreOption_AbsoluteFloatingDockWindows);
         if (KdenliveSettings::tabposition() == 1) {
             KDDockWidgets::Config::self().setTabsAtBottom(true);
         } else {

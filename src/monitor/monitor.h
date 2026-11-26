@@ -363,6 +363,8 @@ public Q_SLOTS:
     void updateTimelineProducer();
     void setProducer(const QUuid, std::shared_ptr<Mlt::Producer> producer, int pos = -1);
     void updateEmptyPreviewState();
+    bool displaysTimeline(const QUuid &uuid, Mlt::Producer &producer) const;
+    void refreshTimelinePreview();
     void slotSetScreen(int screenIndex);
     void slotPreviewResource(const QString &path, const QString &title);
     // void slotSetClipProducer(DocClipBase *clip, QPoint zone = QPoint(), bool forceUpdate = false, int position = -1);

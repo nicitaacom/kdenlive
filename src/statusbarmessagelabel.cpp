@@ -12,11 +12,9 @@
 #include "core.h"
 #include "mainwindow.h"
 
-#include <KColorScheme>
 #include <KIconLoader>
 #include <KLocalizedString>
 #include <KNotification>
-#include <KStatefulBrush>
 
 #include <QDialog>
 #include <QRegularExpression>
@@ -27,50 +25,27 @@
 #include <QMouseEvent>
 #include <QPixmap>
 #include <QProgressBar>
-#include <QPropertyAnimation>
 #include <QPushButton>
 #include <QStyle>
 #include <QTextEdit>
 
-FlashLabel::FlashLabel(QWidget *parent)
-    : QWidget(parent)
-{
-    setAutoFillBackground(true);
-    setSizePolicy(QSizePolicy::Maximum, QSizePolicy::Preferred);
-}
-
-FlashLabel::~FlashLabel() = default;
-
-void FlashLabel::setColor(const QColor &col)
-{
-    QPalette pal = palette();
-    pal.setColor(QPalette::Window, col);
-    setPalette(pal);
-    update();
-}
-
-QColor FlashLabel::color() const
-{
-    return palette().window().color();
-}
-
 StatusBarMessageLabel::StatusBarMessageLabel(QWidget *parent)
     : QWidget(parent)
-    , m_minTextHeight(-1)
     , m_keymapText()
     , m_tooltipText()
     , m_queueSemaphore(1)
 {
     setMinimumHeight(KIconLoader::SizeSmall);
-    setSizePolicy(QSizePolicy::MinimumExpanding, QSizePolicy::Preferred);
-    m_container = new FlashLabel(this);
+    setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
+    m_container = new QWidget(this);
     auto *lay = new QHBoxLayout(this);
     auto *lay2 = new QHBoxLayout(m_container);
     lay2->setContentsMargins(0, 0, 0, 0);
     m_pixmap = new QLabel(this);
     m_pixmap->setAlignment(Qt::AlignCenter);
     m_selectionLabel = new QLabel(this);
-    m_selectionLabel->setAlignment(Qt::AlignLeft | Qt::AlignVCenter);
+    m_selectionLabel->setAlignment(Qt::AlignRight | Qt::AlignVCenter);
+    m_selectionLabel->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
     m_selectionLabel->setFont(QFontDatabase::systemFont(QFontDatabase::SmallestReadableFont));
     m_label = new QLabel(this);
     m_label->setAlignment(Qt::AlignLeft | Qt::AlignVCenter);
@@ -82,14 +57,12 @@ StatusBarMessageLabel::StatusBarMessageLabel(QWidget *parent)
     m_keyMap->setMinimumWidth(0);
     m_progress = new QProgressBar(this);
     m_progress->setFormat(i18nc("%p is the percent value, % is the percent sign", "%p%"));
-    lay2->addWidget(m_selectionLabel);
+    m_selectionLabel->hide();
+    lay->addWidget(m_keyMap, 1);
+    lay->addWidget(m_selectionLabel, 1);
     lay2->addWidget(m_pixmap);
     lay2->addWidget(m_label);
     lay2->addWidget(m_progress);
-    lay->addWidget(m_keyMap);
-
-    auto *spacer = new QSpacerItem(1, 1, QSizePolicy::MinimumExpanding, QSizePolicy::Maximum);
-    lay->addItem(spacer);
     lay->addWidget(m_container);
     setLayout(lay);
     m_progress->setVisible(false);
@@ -152,6 +125,8 @@ void StatusBarMessageLabel::setProgressMessage(const QString &text, MessageType 
 void StatusBarMessageLabel::setSelectionMessage(const QString &text)
 {
     m_selectionLabel->setText(text);
+    m_selectionLabel->setToolTip(text);
+    m_selectionLabel->setVisible(!text.isEmpty());
 }
 
 void StatusBarMessageLabel::setMessage(const QString &text, MessageType type, int timeoutMS)
@@ -255,9 +230,7 @@ bool StatusBarMessageLabel::slotMessageTimeout()
         }
     }
 
-    QColor errorBgColor = KStatefulBrush(KColorScheme::Window, KColorScheme::NegativeBackground).brush(m_container->palette()).color();
     const char *iconName = nullptr;
-    m_container->setColor(m_container->palette().window().color());
     switch (m_currentMessage.type) {
     case ProcessingJobMessage:
         if (m_progressCanBeAborted) {
@@ -273,41 +246,18 @@ bool StatusBarMessageLabel::slotMessageTimeout()
         m_pixmap->setCursor(Qt::ArrowCursor);
         break;
 
-    case InformationMessage: {
+    case InformationMessage:
         iconName = "dialog-information";
         m_pixmap->setCursor(Qt::ArrowCursor);
-        QPropertyAnimation *anim = new QPropertyAnimation(m_container, "color", this);
-        anim->setDuration(qMin(m_currentMessage.timeoutMillis, 3000));
-        anim->setEasingCurve(QEasingCurve::InOutQuad);
-        anim->setKeyValueAt(0.2, m_container->palette().highlight().color());
-        anim->setEndValue(m_container->palette().window().color());
-        anim->start(QPropertyAnimation::DeleteWhenStopped);
         break;
-    }
-
-    case ErrorMessage: {
+    case ErrorMessage:
         iconName = "dialog-warning";
         m_pixmap->setCursor(Qt::ArrowCursor);
-        QPropertyAnimation *anim = new QPropertyAnimation(m_container, "color", this);
-        anim->setStartValue(errorBgColor);
-        anim->setKeyValueAt(0.8, errorBgColor);
-        anim->setEndValue(m_container->palette().window().color());
-        anim->setEasingCurve(QEasingCurve::OutCubic);
-        anim->setDuration(qMin(m_currentMessage.timeoutMillis, 4000));
-        anim->start(QPropertyAnimation::DeleteWhenStopped);
         break;
-    }
-    case MltError: {
-        iconName = "dialog-close";
+    case MltError:
+        iconName = "dialog-warning";
         m_pixmap->setCursor(Qt::PointingHandCursor);
-        QPropertyAnimation *anim = new QPropertyAnimation(m_container, "color", this);
-        anim->setStartValue(errorBgColor);
-        anim->setEndValue(errorBgColor);
-        anim->setEasingCurve(QEasingCurve::OutCubic);
-        anim->setDuration(qMin(m_currentMessage.timeoutMillis, 3000));
-        anim->start(QPropertyAnimation::DeleteWhenStopped);
         break;
-    }
     case DefaultMessage:
         m_pixmap->setCursor(Qt::ArrowCursor);
         m_label->setText(m_tooltipText);
@@ -375,17 +325,4 @@ void StatusBarMessageLabel::slotShowJobLog(const QString &text)
     d.connect(buttonBox, &QDialogButtonBox::rejected, &d, &QDialog::accept);
     d.exec();
     confirmErrorMessage();
-}
-
-void StatusBarMessageLabel::changeEvent(QEvent *event)
-{
-    if (event->type() == QEvent::PaletteChange) {
-        if (m_currentMessage.type == MltError) {
-            QColor errorBgColor = KStatefulBrush(KColorScheme::Window, KColorScheme::NegativeBackground).brush(palette()).color();
-            m_container->setColor(errorBgColor);
-        } else {
-            m_container->setColor(palette().window().color());
-        }
-    }
-    QWidget::changeEvent(event);
 }

@@ -330,3 +330,70 @@ TEST_CASE_METHOD(PreviewProject, "Closing an unsaved timeline removes its previe
     timeline->resetPreviewManager();
     CHECK_FALSE(cache.exists());
 }
+
+#if defined(Q_OS_LINUX)
+TEST_CASE_METHOD(PreviewProject, "RAM previews keep the exact cached range and remain session-only", "[TimelinePreview]")
+{
+    createProject();
+    insertRedClip(0);
+    timeline->initializePreviewManager();
+    timeline->buildPreviewTrack();
+    auto manager = preview();
+    KdenliveSettings::setTimelinechunks(4);
+    QString notice;
+    QObject::connect(manager.get(), &PreviewManager::ramPreviewNotice, manager.get(), [&](const QString &message) { notice = message; });
+
+    SECTION("A short final chunk ends at the exclusive Out frame")
+    {
+        REQUIRE(manager->startRamPreviewRender({7, 12}, 64));
+        waitUntil([&]() { return !manager->isRunning(); });
+        CHECK(manager->ramPreviewRange() == QVariantList{7, 12, 12});
+        CHECK(manager->ramPreviewProgress() == -1);
+        CHECK(manager->previewChunks().first.isEmpty());
+        CHECK(manager->previewChunks().second.isEmpty());
+    }
+
+    SECTION("The limit can cut the first chunk short")
+    {
+        REQUIRE(manager->startRamPreviewRender({7, 12}, 17));
+        waitUntil([&]() { return !manager->isRunning(); });
+        INFO(notice.toStdString());
+        INFO(manager->ramPreviewRange().at(1).toInt());
+        CHECK(manager->ramPreviewRange() == QVariantList{7, 9, 9});
+        CHECK(notice.contains(QStringLiteral("2 of 5")));
+        manager->invalidatePreview(0, 10);
+        CHECK(manager->ramPreviewRange() == QVariantList{-1, -1, -1});
+        CHECK(notice.contains(QStringLiteral("RAM preview cleared")));
+    }
+
+    SECTION("A zero-frame budget reports the limiting resource")
+    {
+        CHECK_FALSE(manager->startRamPreviewRender({7, 12}, 1));
+        CHECK_FALSE(manager->isRunning());
+        CHECK(notice.contains(QStringLiteral("limit is too small")));
+    }
+
+    SECTION("Only the last replacement request can populate the cache")
+    {
+        REQUIRE(manager->startRamPreviewRender({7, 12}, 64));
+        REQUIRE(manager->startRamPreviewRender({11, 18}, 64));
+        REQUIRE(manager->startRamPreviewRender({15, 19}, 64));
+        waitUntil([&]() { return !manager->isRunning(); });
+        CHECK(manager->ramPreviewRange() == QVariantList{15, 19, 19});
+    }
+
+    SECTION("Cancelling stops progress and clearing cancels replacements")
+    {
+        REQUIRE(manager->startRamPreviewRender({7, 12}, 64));
+        manager->abortRendering();
+        CHECK(manager->ramPreviewProgress() == -1);
+        waitUntil([&]() { return !manager->isRunning(); });
+        CHECK(manager->ramPreviewRange() == QVariantList{7, 7, 7});
+        REQUIRE(manager->startRamPreviewRender({10, 15}, 64));
+        REQUIRE(manager->startRamPreviewRender({12, 17}, 64));
+        manager->clearRamPreview();
+        waitUntil([&]() { return !manager->isRunning(); });
+        CHECK(manager->ramPreviewRange() == QVariantList{-1, -1, -1});
+    }
+}
+#endif

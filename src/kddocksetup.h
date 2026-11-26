@@ -9,7 +9,7 @@ SPDX-License-Identifier: GPL-3.0-only OR LicenseRef-KDE-Accepted-GPL
 #include <QPointer>
 
 #include <kddockwidgets/Config.h>
-#include <kddockwidgets/core/indicators/SegmentedDropIndicatorOverlay.h>
+#include <kddockwidgets/LayoutSaver.h>
 #include <kddockwidgets/core/Group.h>
 #include <kddockwidgets/core/Separator.h>
 #include <kddockwidgets/core/Stack.h>
@@ -27,7 +27,6 @@ class DockMenuBar : public QObject
 {
 public:
     DockMenuBar(QMenuBar *source, QWidget *dockWindow, QWidget *window);
-    void setAccessory(QWidget *accessory);
 
 protected:
     bool eventFilter(QObject *object, QEvent *event) override;
@@ -36,19 +35,36 @@ private:
     void updateDock();
     void scheduleUpdate();
     void attachMenu(QAction *action);
-    void placeAccessory(QMenuBar *menu);
-    void detachAccessory();
 
     QMenuBar *const m_source;
     QPointer<QMenuBar> m_bar;
     QWidget *const m_dockWindow;
     QWidget *const m_window;
     QPointer<QWidget> m_host;
-    QPointer<QWidget> m_accessory;
+    QMetaObject::Connection m_hostDestroyed;
     bool m_updatePending{false};
     bool m_inUpdate{false};
-    bool m_applied{false};
 };
+
+class FloatingDockWindows : public QObject
+{
+public:
+    explicit FloatingDockWindows(QWidget *mainWindow);
+    void hideForShutdown();
+
+protected:
+    bool eventFilter(QObject *object, QEvent *event) override;
+
+private:
+    void scheduleUpdate();
+    void updateVisibility();
+
+    QWidget *const m_mainWindow;
+    bool m_updatePending{false};
+    bool m_shuttingDown{false};
+};
+
+QByteArray serializeDockLayout(KDDockWidgets::RestoreOptions options);
 
 namespace KDDockWidgets::QtWidgets {
 class DockWidget;

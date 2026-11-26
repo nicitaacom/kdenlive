@@ -8,6 +8,7 @@ SPDX-License-Identifier: GPL-3.0-only OR LicenseRef-KDE-Accepted-GPL
 #include "layouts/layoutmanagement.h"
 #include "core.h"
 #include "doc/kdenlivedoc.h"
+#include "kddocksetup.h"
 #include "kdenlivesettings.h"
 #include "layouts/layoutmanagerdialog.h"
 #include "layouts/layoutswitcher.h"
@@ -30,6 +31,7 @@ SPDX-License-Identifier: GPL-3.0-only OR LicenseRef-KDE-Accepted-GPL
 #include <QListWidget>
 #include <QMenu>
 #include <QMenuBar>
+#include <QTimer>
 #include <QVBoxLayout>
 
 #include <KColorScheme>
@@ -307,8 +309,10 @@ bool LayoutManagement::slotLoadLayoutFromData(const QString &layoutData, bool on
 
 void LayoutManagement::applyMonitorPresentation(bool compact)
 {
-    pCore->monitorManager()->clipMonitor()->setCompactPresentation(compact);
-    pCore->monitorManager()->projectMonitor()->setCompactPresentation(compact);
+    auto *monitors = pCore->monitorManager();
+    monitors->clipMonitor()->setCompactPresentation(compact);
+    monitors->projectMonitor()->setCompactPresentation(compact);
+    QTimer::singleShot(0, monitors, [monitors]() { monitors->bindCompactTimeline(pCore->getMonitorPosition()); });
 }
 
 void LayoutManagement::slotSaveLayout()
@@ -340,13 +344,12 @@ void LayoutManagement::slotSaveLayout()
             return;
         }
     }
-    KDDockWidgets::LayoutSaver dockLayout(KDDockWidgets::RestoreOption_RelativeToMainWindow);
     if (pCore->isVertical()) {
         layout.verticalPath = fileName;
     } else {
         layout.path = fileName;
     }
-    const QByteArray layoutData = dockLayout.serializeLayout();
+    const QByteArray layoutData = serializeDockLayout(KDDockWidgets::RestoreOption_RelativeToMainWindow);
     QJsonParseError jsonError;
     QJsonDocument doc = QJsonDocument::fromJson(layoutData, &jsonError);
     QJsonArray info;

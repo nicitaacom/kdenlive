@@ -79,8 +79,10 @@ SPDX-License-Identifier: GPL-3.0-only OR LicenseRef-KDE-Accepted-GPL
 #include "utils/colorcontrast.h"
 #include <config-kdenlive.h>
 #include <QFile>
+#include <QElapsedTimer>
 #include <QShowEvent>
 #include <QSignalBlocker>
+#include <QThread>
 #include <QTimer>
 
 #ifdef USE_JOGSHUTTLE
@@ -1172,56 +1174,29 @@ MainWindow::~MainWindow()
 // virtual
 bool MainWindow::queryClose()
 {
-    if (m_renderWidget) {
-        int waitingJobs = m_renderWidget->waitingJobsCount();
-        int runningJobs = m_renderWidget->runningJobsCount();
-        if (runningJobs > 0) {
-            switch (KMessageBox::warningTwoActionsCancel(this,
-                                                         i18np("You have 1 rendering job running.\nWhat do you want to do with this job?",
-                                                               "You have %1 rendering jobs running.\nWhat do you want to do with these jobs?", runningJobs),
-                                                         QString(), KGuiItem(i18n("Continue rendering in the background")), KGuiItem(i18n("Abort rendering")),
-                                                         KStandardGuiItem::cancel(), QStringLiteral("warnOnRenderExit"))) {
-            case KMessageBox::PrimaryAction:
-                // create script with waiting jobs and start it
-                if (waitingJobs > 0 && !m_renderWidget->startWaitingRenderJobs()) {
-                    return false;
-                }
-                break;
-            case KMessageBox::SecondaryAction:
-                // Abort the jobs
-                Q_EMIT abortAllRenderJobs();
-                break;
-            default:
-                return false;
-            }
-        } else if (waitingJobs > 0) {
-            switch (KMessageBox::warningTwoActionsCancel(this,
-                                                         i18np("You have 1 rendering job waiting in the queue.\nWhat do you want to do with this job?",
-                                                               "You have %1 rendering jobs waiting in the queue.\nWhat do you want to do with these jobs?",
-                                                               waitingJobs),
-                                                         QString(), KGuiItem(i18n("Start them now")), KGuiItem(i18n("Delete them")))) {
-            case KMessageBox::PrimaryAction:
-                // create script with waiting jobs and start it
-                if (!m_renderWidget->startWaitingRenderJobs()) {
-                    return false;
-                }
-                break;
-            case KMessageBox::SecondaryAction:
-                // Don't do anything, jobs will be deleted
-                break;
-            default:
-                return false;
-            }
-        }
-    }
     // WARNING: According to KMainWindow::queryClose documentation we are not supposed to close the document here?
     KDDockWidgets::LayoutSaver dockLayout(KDDockWidgets::RestoreOption_AbsoluteFloatingDockWindows);
-    KdenliveSettings::setKdockLayout(QString(dockLayout.serializeLayout()));
     KdenliveSettings::setCompactMonitorLayout(m_projectMonitor->compactPresentation());
     // setAutoSaveSettings(QStringLiteral("MainWindow"), false);
     if (!pCore->projectManager()->closeCurrentDocument(true, true)) {
         return false;
     }
+    if (m_renderWidget && m_renderWidget->runningJobsCount() > 0) {
+        Q_EMIT abortAllRenderJobs();
+        QElapsedTimer abortDeadline;
+        abortDeadline.start();
+        while (m_renderWidget->runningJobsCount() > 0 && abortDeadline.elapsed() < 1500) {
+            qApp->processEvents(QEventLoop::AllEvents, 50);
+            QThread::msleep(10);
+        }
+        if (m_renderWidget->runningJobsCount() > 0) {
+            if (!m_renderWidget->forceStopUnresponsiveJobs()) {
+                qWarning() << "Some render jobs could not be verified as stopped; leaving the application open";
+                return false;
+            }
+        }
+    }
+    KdenliveSettings::setKdockLayout(QString(dockLayout.serializeLayout()));
     saveOptions();
     m_windowClosing = true;
     return true;

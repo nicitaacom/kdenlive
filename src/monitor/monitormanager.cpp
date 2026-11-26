@@ -167,6 +167,16 @@ void MonitorManager::refreshProjectMonitor(bool directUpdate, bool slowUpdate)
     m_clipMonitor->adjustRulerSize(qMax(0, timeline->controller()->duration() - 1));
 }
 
+void MonitorManager::stopConsumers()
+{
+    if (m_projectMonitor) {
+        m_projectMonitor->stopConsumer();
+    }
+    if (m_clipMonitor) {
+        m_clipMonitor->stopConsumer();
+    }
+}
+
 void MonitorManager::refreshClipMonitor(bool directUpdate)
 {
     m_clipMonitor->refreshMonitor(directUpdate);

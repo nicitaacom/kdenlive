@@ -51,6 +51,7 @@ SPDX-License-Identifier: GPL-3.0-only OR LicenseRef-KDE-Accepted-GPL
 #include <QImageReader>
 #include <QInputDialog>
 #include <QQuickStyle>
+#include <QThreadPool>
 
 static bool m_inhibitHideBarTimer{false};
 
@@ -97,6 +98,7 @@ void Core::prepareShutdown()
     // m_mainWindow->getCurrentTimeline()->controller()->prepareClose();
     projectItemModel()->blockSignals(true);
     QThreadPool::globalInstance()->clear();
+    QThreadPool::globalInstance()->waitForDone();
 }
 
 void Core::finishShutdown()

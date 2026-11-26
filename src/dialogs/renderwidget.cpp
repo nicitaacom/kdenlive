@@ -49,6 +49,7 @@
 #include <QDir>
 #include <QDomDocument>
 #include <QFileIconProvider>
+#include <QFileInfo>
 #include <QHeaderView>
 #include <QHelpEvent>
 #include <QInputDialog>
@@ -67,6 +68,13 @@
 #include <QToolTip>
 #include <QTreeWidgetItem>
 #include <QtGlobal>
+
+#ifdef Q_OS_LINUX
+#include <cerrno>
+#include <signal.h>
+#include <sys/types.h>
+#include <unistd.h>
+#endif
 
 #include <Purpose/AlternativesModel>
 #include <Purpose/Menu>
@@ -1241,9 +1249,16 @@ void RenderWidget::startRendering(RenderJobItem *item)
         rendererArgs << QStringLiteral("--debug");
     }
     proc.setArguments(rendererArgs);
-    if (!proc.startDetached()) {
+    qint64 rendererPid = -1;
+    if (!proc.startDetached(&rendererPid)) {
         item->setStatus(FAILEDJOB);
     } else {
+        item->setData(1, RendererPidRole, rendererPid);
+#ifdef Q_OS_LINUX
+        const auto processId = static_cast<pid_t>(rendererPid);
+        item->setData(1, RendererProcessGroupRole, static_cast<qint64>(::getpgid(processId)));
+        item->setData(1, RendererSessionRole, static_cast<qint64>(::getsid(processId)));
+#endif
 
         KNotification::event(QStringLiteral("RenderStarted"), i18n("Rendering %1 started", item->text(1)), QPixmap());
     }
@@ -1273,6 +1288,55 @@ int RenderWidget::runningJobsCount() const
         item = static_cast<RenderJobItem *>(m_view.running_jobs->itemBelow(item));
     }
     return count;
+}
+
+bool RenderWidget::forceStopUnresponsiveJobs()
+{
+#ifdef Q_OS_LINUX
+    const QString expectedRenderer = QFileInfo(KdenliveSettings::kdenliverendererpath()).canonicalFilePath();
+    bool stopped = true;
+    for (int i = 0; i < m_view.running_jobs->topLevelItemCount(); ++i) {
+        auto *item = static_cast<RenderJobItem *>(m_view.running_jobs->topLevelItem(i));
+        if (!item || (item->status() != RUNNINGJOB && item->status() != STARTINGJOB)) {
+            continue;
+        }
+        const qint64 pid = item->data(1, RendererPidRole).toLongLong();
+        const qint64 processGroupId = item->data(1, RendererProcessGroupRole).toLongLong();
+        const qint64 sessionId = item->data(1, RendererSessionRole).toLongLong();
+        if (pid <= 0 || expectedRenderer.isEmpty()) {
+            stopped = false;
+            continue;
+        }
+        const QString runningExecutable = QFileInfo(QStringLiteral("/proc/%1/exe").arg(pid)).canonicalFilePath();
+        if (runningExecutable.isEmpty()) {
+            // The process already exited; its finish notification may still be queued.
+            item->setStatus(ABORTEDJOB);
+            item->setData(1, RendererPidRole, QVariant());
+            item->setData(1, RendererProcessGroupRole, QVariant());
+            item->setData(1, RendererSessionRole, QVariant());
+            continue;
+        }
+        const auto processId = static_cast<pid_t>(pid);
+        if (runningExecutable != expectedRenderer || processGroupId <= 1 || sessionId != processGroupId ||
+            ::getpgid(processId) != processGroupId || ::getsid(processId) != sessionId) {
+            qWarning() << "Refusing to stop an unverified renderer process group" << pid << processGroupId << sessionId << runningExecutable;
+            stopped = false;
+            continue;
+        }
+        if (::kill(-static_cast<pid_t>(processGroupId), SIGKILL) != 0 && errno != ESRCH) {
+            qWarning() << "Could not stop renderer process group" << pid << processGroupId << errno;
+            stopped = false;
+            continue;
+        }
+        item->setStatus(ABORTEDJOB);
+        item->setData(1, RendererPidRole, QVariant());
+        item->setData(1, RendererProcessGroupRole, QVariant());
+        item->setData(1, RendererSessionRole, QVariant());
+    }
+    return stopped;
+#else
+    return false;
+#endif
 }
 
 void RenderWidget::adjustViewToProfile()
@@ -1835,6 +1899,9 @@ void RenderWidget::setRenderStatus(const QString &dest, int status, const QStrin
     if (!item) {
         return;
     }
+    item->setData(1, RendererPidRole, QVariant());
+    item->setData(1, RendererProcessGroupRole, QVariant());
+    item->setData(1, RendererSessionRole, QVariant());
     if (status == -1) {
         // Job finished successfully
         item->setStatus(FINISHEDJOB);

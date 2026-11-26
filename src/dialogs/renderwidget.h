@@ -84,7 +84,10 @@ public:
         LogFileRole,
         PlaylistFileRole,
         PlaylistDisplayRole,
-        TwoPassRole
+        TwoPassRole,
+        RendererPidRole,
+        RendererProcessGroupRole,
+        RendererSessionRole
     };
 
     explicit RenderWidget(bool enableProxy, QWidget *parent = nullptr);
@@ -100,6 +103,8 @@ public:
     void updateDocumentPath();
     int waitingJobsCount() const;
     int runningJobsCount() const;
+    /** @brief Kill remaining renderer process groups after an abort timeout. */
+    bool forceStopUnresponsiveJobs();
     QString getFreeScriptName(const QUrl &projectName = QUrl(), const QString &prefix = QString());
     bool startWaitingRenderJobs();
     /** @brief Show / hide proxy settings. */

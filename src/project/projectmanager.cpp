@@ -445,6 +445,10 @@ bool ProjectManager::closeCurrentDocument(bool saveChanges, bool quit)
             break;
         }
     }
+    if (quit && m_project && m_project->loading) {
+        // Wait until project loading has finished before stopping preview consumers.
+        return false;
+    }
     if (quit) {
         if (guiConstructed && m_project == nullptr) {
             return false;
@@ -453,6 +457,9 @@ bool ProjectManager::closeCurrentDocument(bool saveChanges, bool quit)
     }
     if (m_project) {
         m_project->closing = true;
+    }
+    if (quit && guiConstructed) {
+        pCore->monitorManager()->stopConsumers();
     }
     // Abort clip loading if any
     Q_EMIT pCore->stopProgressTask();
@@ -474,12 +481,6 @@ bool ProjectManager::closeCurrentDocument(bool saveChanges, bool quit)
         }
         if (guiConstructed && !quit && !qApp->isSavingSession()) {
             pCore->bin()->abortOperations();
-        }
-        if (quit) {
-            if (m_project->loading) {
-                // Wait until project finished loading to close app
-                return false;
-            }
         }
         m_project->commandStack()->clear();
         pCore->cleanup();

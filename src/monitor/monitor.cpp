@@ -1914,6 +1914,11 @@ void Monitor::stop()
     m_glMonitor->pause();
 }
 
+void Monitor::stopConsumer()
+{
+    m_glMonitor->stop();
+}
+
 void Monitor::mute(bool mute)
 {
     // TODO: we should set the "audio_off" property to 1 to mute the consumer instead of changing volume

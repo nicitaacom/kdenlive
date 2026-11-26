@@ -98,6 +98,8 @@ public Q_SLOTS:
     /** @brief Display the processed timeline in the one visible Clip Monitor. */
     void syncCompactClipPosition(int timelinePosition, bool forceProducerRebind = false);
 
+    /** @brief Stop both preview consumers before the project is torn down. */
+    void stopConsumers();
     /** @brief Switch current monitor to fullscreen. */
     void slotSwitchFullscreen();
 

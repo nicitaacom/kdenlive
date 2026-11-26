@@ -117,6 +117,8 @@ public:
     void updateAudioForAnalysis();
     void switchMonitorInfo(int code);
     void restart();
+    /** @brief Stop the monitor's MLT consumer during application shutdown. */
+    void stopConsumer();
     void mute(bool) override;
     /** @brief Returns the action displaying record toolbar */
     QAction *recAction();

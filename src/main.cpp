@@ -65,6 +65,14 @@ SPDX-License-Identifier: GPL-3.0-only OR LicenseRef-KDE-Accepted-GPL
 #include <QUndoGroup>
 #include <QUrl> //new
 
+#include <atomic>
+#include <chrono>
+#include <condition_variable>
+#include <cstdio>
+#include <cstdlib>
+#include <mutex>
+#include <thread>
+
 #ifdef Q_OS_WIN
 #include <windows.h>
 extern "C" {
@@ -623,7 +631,23 @@ int main(int argc, char *argv[])
         pCore->initGUI(parser.value(mltPathOption), app.url, clipsToLoad);
         result = app.exec();
     }
+    std::mutex cleanupMutex;
+    std::condition_variable cleanupCondition;
+    bool cleanupComplete = false;
+    const int cleanupExitCode = result;
+    std::atomic<const char *> cleanupStep{"Core::clean (Core::m_self.reset())"};
+    std::thread cleanupWatchdog([&]() {
+        std::unique_lock<std::mutex> lock(cleanupMutex);
+        if (!cleanupCondition.wait_for(lock, std::chrono::seconds(3), [&cleanupComplete]() { return cleanupComplete; })) {
+            const char *step = cleanupStep.load(std::memory_order_relaxed);
+            lock.unlock();
+            std::fprintf(stderr, "Shutdown cleanup exceeded 3 seconds during %s; forcing process exit\n", step);
+            std::fflush(stderr);
+            std::_Exit(cleanupExitCode);
+        }
+    });
     Core::clean();
+    cleanupStep.store("restart handling", std::memory_order_relaxed);
     if (result == EXIT_RESTART || result == EXIT_CLEAN_RESTART) {
         qCDebug(KDENLIVE_LOG) << "restarting app";
         if (result == EXIT_CLEAN_RESTART) {
@@ -642,5 +666,11 @@ int main(int argc, char *argv[])
         restart->waitForFinished(1000);
         result = EXIT_SUCCESS;
     }
+    {
+        std::lock_guard<std::mutex> lock(cleanupMutex);
+        cleanupComplete = true;
+    }
+    cleanupCondition.notify_one();
+    cleanupWatchdog.join();
     return result;
 }

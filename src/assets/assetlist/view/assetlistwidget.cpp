@@ -18,6 +18,7 @@
 #include <KStandardAction>
 #include <QAction>
 #include <QActionGroup>
+#include <QApplication>
 #include <QDrag>
 #include <QFontDatabase>
 #include <QIcon>
@@ -26,6 +27,7 @@
 #include <QLineEdit>
 #include <QListView>
 #include <QMenu>
+#include <QMouseEvent>
 #include <QPalette>
 #include <QSplitter>
 #include <QStackedWidget>
@@ -36,6 +38,68 @@
 #include <QToolBar>
 #include <QToolButton>
 #include <QVBoxLayout>
+
+#include <functional>
+#include <optional>
+#include <utility>
+
+namespace {
+class EmptyAreaDragFilter : public QObject
+{
+public:
+    EmptyAreaDragFilter(QWidget *surface, AssetListWidget *list, std::function<bool(QPoint)> isEmpty)
+        : QObject(surface)
+        , m_list(list)
+        , m_isEmpty(std::move(isEmpty))
+    {
+        surface->installEventFilter(this);
+    }
+
+protected:
+    bool eventFilter(QObject *, QEvent *event) override
+    {
+        switch (event->type()) {
+        case QEvent::MouseButtonDblClick: {
+            m_start.reset();
+            auto *mouse = static_cast<QMouseEvent *>(event);
+            if (mouse->button() == Qt::LeftButton && mouse->buttons() == Qt::LeftButton && m_isEmpty(mouse->position().toPoint())) {
+                m_start = mouse->globalPosition().toPoint();
+                return true;
+            }
+            break;
+        }
+        case QEvent::MouseMove: {
+            auto *mouse = static_cast<QMouseEvent *>(event);
+            if (mouse->buttons() != Qt::LeftButton) {
+                m_start.reset();
+            } else if (m_start) {
+                const QPoint position = mouse->globalPosition().toPoint();
+                if ((position - *m_start).manhattanLength() >= QApplication::startDragDistance()) {
+                    const QPoint pressPosition = *std::exchange(m_start, std::nullopt);
+                    Q_EMIT m_list->panelDragRequested(pressPosition, position);
+                }
+                return true;
+            }
+            break;
+        }
+        case QEvent::MouseButtonPress:
+        case QEvent::MouseButtonRelease:
+        case QEvent::UngrabMouse:
+        case QEvent::Hide:
+            m_start.reset();
+            break;
+        default:
+            break;
+        }
+        return false;
+    }
+
+private:
+    AssetListWidget *const m_list;
+    const std::function<bool(QPoint)> m_isEmpty;
+    std::optional<QPoint> m_start;
+};
+}
 
 class AssetDelegate : public QStyledItemDelegate
 {
@@ -400,6 +464,13 @@ AssetListWidget::AssetListWidget(bool isEffect, QAction *includeList, QAction *t
     m_textEdit->setDocument(m_infoDocument);
     m_viewSplitter->addWidget(m_textEdit);
     m_lay->addWidget(m_viewSplitter);
+
+    if (m_isEffect) {
+        new EmptyAreaDragFilter(m_effectsTree->viewport(), this, [view = m_effectsTree](QPoint pos) { return !view->indexAt(pos).isValid(); });
+        new EmptyAreaDragFilter(m_effectsIcon->viewport(), this, [view = m_effectsIcon](QPoint pos) { return !view->indexAt(pos).isValid(); });
+        new EmptyAreaDragFilter(m_textEdit->viewport(), this, [document = m_infoDocument](QPoint) { return document->isEmpty(); });
+        new EmptyAreaDragFilter(m_emptyResults, this, [](QPoint) { return true; });
+    }
 
     m_infoBar = new KMessageWidget(this);
     m_infoBar->setWordWrap(true);

@@ -9,9 +9,14 @@ SPDX-License-Identifier: GPL-3.0-only OR LicenseRef-KDE-Accepted-GPL
 #include "kdenlivesettings.h"
 #include "utils/colorcontrast.h"
 
+#include <kddockwidgets/core/indicators/SegmentedDropIndicatorOverlay.h>
 #include <kddockwidgets/qtwidgets/views/DockWidget.h>
+#include <kddockwidgets/qtwidgets/views/SegmentedDropIndicatorOverlay.h>
 
 #include <QActionEvent>
+#include <QApplication>
+#include <QCoreApplication>
+#include <QMouseEvent>
 #include <QLayout>
 #include <QMenu>
 #include <QPainter>
@@ -19,6 +24,8 @@ SPDX-License-Identifier: GPL-3.0-only OR LicenseRef-KDE-Accepted-GPL
 #include <QStyleFactory>
 #include <QTabBar>
 #include <QTimer>
+
+#include <utility>
 
 DockMenuBar::DockMenuBar(QMenuBar *source, QWidget *dockWindow, QWidget *window)
     : QObject(window)
@@ -234,6 +241,32 @@ bool DockMenuBar::eventFilter(QObject *object, QEvent *event)
     return QObject::eventFilter(object, event);
 }
 
+void startDockDragFromPanel(KDDockWidgets::QtWidgets::DockWidget *dock, const QPoint &pressPosition, const QPoint &position)
+{
+    auto *controller = dock->dockWidget();
+    if (!controller->isTabbed()) {
+        controller->startDragging();
+        return;
+    }
+    // A tab uses its local press position as the floating window's drag offset.
+    // Hand off at the tab so a press above a bottom tab bar cannot place the
+    // floating window below the pointer.
+    auto *group = dock->parentWidget();
+    while (group && !qobject_cast<KDDockWidgets::QtWidgets::Group *>(group)) {
+        group = group->parentWidget();
+    }
+    if (!group) {
+        return;
+    }
+    auto *tabController = static_cast<KDDockWidgets::QtWidgets::Group *>(group)->group()->tabBar();
+    auto *tabBar = KDDockWidgets::QtCommon::View_qt::asQWidget(tabController);
+    const QPoint tabPosition = tabController->rectForTab(controller->tabIndex()).center();
+    QMouseEvent press(QEvent::MouseButtonPress, tabPosition, pressPosition, Qt::LeftButton, Qt::LeftButton, Qt::NoModifier);
+    QCoreApplication::sendEvent(tabBar, &press);
+    QMouseEvent move(QEvent::MouseMove, tabBar->mapFromGlobal(position), position, Qt::NoButton, Qt::LeftButton, Qt::NoModifier);
+    QCoreApplication::sendEvent(tabBar, &move);
+}
+
 class KdenliveDockTabBar : public KDDockWidgets::QtWidgets::TabBar
 {
 public:
@@ -265,6 +298,50 @@ public:
     }
 
 protected:
+    void mousePressEvent(QMouseEvent *event) override
+    {
+        m_doubleClickedDock.clear();
+        KDDockWidgets::QtWidgets::TabBar::mousePressEvent(event);
+    }
+
+    void mouseDoubleClickEvent(QMouseEvent *event) override
+    {
+        auto *dock = tabBar()->dockWidgetAt(event->position().toPoint());
+        if (event->button() == Qt::LeftButton && event->buttons() == Qt::LeftButton && dock
+            && !dock->options().testFlag(KDDockWidgets::DockWidgetOption_NotDockable)) {
+            // Wait for movement before handing the held second click to docking.
+            m_doubleClickedDock = dock;
+            m_doubleClickPos = event->globalPosition().toPoint();
+            event->accept();
+            return;
+        }
+        KDDockWidgets::QtWidgets::TabBar::mouseDoubleClickEvent(event);
+    }
+
+    void mouseMoveEvent(QMouseEvent *event) override
+    {
+        if (event->buttons() != Qt::LeftButton) {
+            m_doubleClickedDock.clear();
+        } else if (m_doubleClickedDock && (event->globalPosition().toPoint() - m_doubleClickPos).manhattanLength() >= QApplication::startDragDistance()) {
+            const auto dock = std::exchange(m_doubleClickedDock, {});
+            dock->startDragging(true);
+            event->accept();
+            return;
+        }
+        KDDockWidgets::QtWidgets::TabBar::mouseMoveEvent(event);
+    }
+
+    void mouseReleaseEvent(QMouseEvent *event) override
+    {
+        const auto dock = std::exchange(m_doubleClickedDock, {});
+        QTabBar::mouseReleaseEvent(event);
+        const QPoint pos = event->position().toPoint();
+        if (dock && event->button() == Qt::LeftButton && dock == tabBar()->dockWidgetAt(pos)
+            && (event->globalPosition().toPoint() - m_doubleClickPos).manhattanLength() < QApplication::startDragDistance()) {
+            tabBar()->onMouseDoubleClick(pos);
+        }
+    }
+
     void paintEvent(QPaintEvent *) override
     {
         QPainter painter(this);
@@ -294,6 +371,9 @@ protected:
             painter.drawText(tab, Qt::AlignCenter, label);
         }
     }
+private:
+    QPointer<KDDockWidgets::Core::DockWidget> m_doubleClickedDock;
+    QPoint m_doubleClickPos;
 };
 
 class KdenliveDockGroup : public KDDockWidgets::QtWidgets::Group
@@ -406,6 +486,37 @@ private:
 
 KdenliveDockSeparator::~KdenliveDockSeparator() = default;
 
+class KdenliveDropIndicator : public KDDockWidgets::QtWidgets::SegmentedDropIndicatorOverlay
+{
+public:
+    explicit KdenliveDropIndicator(KDDockWidgets::Core::SegmentedDropIndicatorOverlay *controller, KDDockWidgets::Core::View *parent)
+        : KDDockWidgets::QtWidgets::SegmentedDropIndicatorOverlay(controller, KDDockWidgets::QtCommon::View_qt::asQWidget(parent))
+        , m_controller(controller)
+    {
+    }
+
+protected:
+    void paintEvent(QPaintEvent *) override
+    {
+        QPainter painter(this);
+        painter.setRenderHint(QPainter::Antialiasing);
+        QColor outline = palette().highlight().color();
+        outline.setAlpha(190);
+        painter.setPen(QPen(outline, 2));
+        const auto &segments = m_controller->segments();
+        for (const auto &[location, segment] : segments) {
+            Q_UNUSED(location)
+            QColor fill = palette().highlight().color();
+            fill.setAlpha(segment.containsPoint(m_controller->hoveredPt(), Qt::OddEvenFill) ? 150 : 45);
+            painter.setBrush(fill);
+            painter.drawPolygon(segment);
+        }
+    }
+
+private:
+    KDDockWidgets::Core::SegmentedDropIndicatorOverlay *const m_controller;
+};
+
 KDDockWidgets::Core::View *CustomWidgetFactory::createTitleBar(KDDockWidgets::Core::TitleBar *controller, KDDockWidgets::Core::View *parent) const
 {
     return new KdenliveDockTitleBar(controller, parent);
@@ -429,4 +540,10 @@ KDDockWidgets::Core::View *CustomWidgetFactory::createSeparator(KDDockWidgets::C
 KDDockWidgets::Core::View *CustomWidgetFactory::createTabBar(KDDockWidgets::Core::TabBar *controller, KDDockWidgets::Core::View *parent) const
 {
     return new KdenliveDockTabBar(controller, parent);
+}
+
+KDDockWidgets::Core::View *CustomWidgetFactory::createSegmentedDropIndicatorOverlayView(KDDockWidgets::Core::SegmentedDropIndicatorOverlay *controller,
+                                                                                       KDDockWidgets::Core::View *parent) const
+{
+    return new KdenliveDropIndicator(controller, parent);
 }

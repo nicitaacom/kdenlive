@@ -150,6 +150,7 @@ public Q_SLOTS:
 
 Q_SIGNALS:
     void activateAsset(const QVariantMap &);
+    void panelDragRequested(const QPoint &pressPosition, const QPoint &position);
     void reloadFavorites();
     void showDescriptionChanged();
     void checkAssetPreview(bool force = false);

@@ -9,6 +9,7 @@ SPDX-License-Identifier: GPL-3.0-only OR LicenseRef-KDE-Accepted-GPL
 #include <QPointer>
 
 #include <kddockwidgets/Config.h>
+#include <kddockwidgets/core/indicators/SegmentedDropIndicatorOverlay.h>
 #include <kddockwidgets/core/Group.h>
 #include <kddockwidgets/core/Separator.h>
 #include <kddockwidgets/core/Stack.h>
@@ -49,6 +50,12 @@ private:
     bool m_applied{false};
 };
 
+namespace KDDockWidgets::QtWidgets {
+class DockWidget;
+}
+
+void startDockDragFromPanel(KDDockWidgets::QtWidgets::DockWidget *dock, const QPoint &pressPosition, const QPoint &position);
+
 class CustomWidgetFactory : public KDDockWidgets::QtWidgets::ViewFactory
 {
     Q_OBJECT
@@ -58,4 +65,6 @@ public:
     KDDockWidgets::Core::View *createStack(KDDockWidgets::Core::Stack *, KDDockWidgets::Core::View *parent) const override;
     KDDockWidgets::Core::View *createTabBar(KDDockWidgets::Core::TabBar *, KDDockWidgets::Core::View *parent) const override;
     KDDockWidgets::Core::View *createSeparator(KDDockWidgets::Core::Separator *, KDDockWidgets::Core::View *parent) const override;
+    KDDockWidgets::Core::View *createSegmentedDropIndicatorOverlayView(KDDockWidgets::Core::SegmentedDropIndicatorOverlay *,
+                                                                       KDDockWidgets::Core::View *parent) const override;
 };

@@ -184,6 +184,8 @@ MainWindow::MainWindow(QWidget *parent)
 
     // Increase the separator size, just for demo
     KDDockWidgets::Config::self().setViewFactory(new CustomWidgetFactory());
+    // Edge-sized drop targets let the Effects panel dock at narrow targets.
+    KDDockWidgets::Core::ViewFactory::s_dropIndicatorType = KDDockWidgets::DropIndicatorType::Segmented;
     KDDockWidgets::Config::self().setLayoutSpacing(0); // SeparatorThickness(3);
     if (KdenliveSettings::tabposition() == 1) {
         KDDockWidgets::Config::self().setTabsAtBottom(true);
@@ -499,6 +501,8 @@ void MainWindow::init()
     connect(m_effectList2, &EffectListWidget::activateAsset, pCore->projectManager(), &ProjectManager::activateAsset);
     connect(m_assetPanel, &AssetPanel::reloadEffect, m_effectList2, &EffectListWidget::reloadCustomEffect);
     m_effectListDock = addDock(i18n("Effects"), QStringLiteral("effect_list"), m_effectList2, KDDockWidgets::Location_None, m_projectBinDock);
+    connect(m_effectList2, &EffectListWidget::panelDragRequested, m_effectListDock,
+            [dock = m_effectListDock](const QPoint &pressPosition, const QPoint &position) { startDockDragFromPanel(dock, pressPosition, position); });
     connect(m_effectListDock, &KDDockWidgets::QtWidgets::DockWidget::isOpenChanged, this, [&](bool visible) {
         if (visible) {
             m_effectList2->searchLine()->setFocus();

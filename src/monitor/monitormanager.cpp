@@ -379,6 +379,9 @@ void MonitorManager::slotPlayFromStart()
     Monitor *monitor = m_activeMonitor == m_clipMonitor ? m_clipMonitor : (m_activeMonitor == m_projectMonitor ? m_projectMonitor : nullptr);
     if (monitor) {
         monitor->pause();
+        if (monitor == m_clipMonitor && timelineMonitor() == m_clipMonitor) {
+            setTimelineCursorPosition(0);
+        }
         monitor->slotStart();
         monitor->switchPlay(true);
     }
@@ -715,6 +718,9 @@ void MonitorManager::setupActions()
     connect(playFromStart, &QAction::triggered, this, &MonitorManager::slotPlayFromStart);
     pCore->window()->addAction(QStringLiteral("monitor_play_from_start"), playFromStart, Qt::SHIFT | Qt::Key_Space,
                                QStringLiteral("navandplayback"));
+    // Actions absent from the XMLGUI menus must be associated with a widget
+    // explicitly, otherwise their shortcuts only appear in the editor.
+    static_cast<QWidget *>(pCore->window())->addAction(playFromStart);
 
     QAction *monitorPause = new QAction(QIcon::fromTheme(QStringLiteral("media-playback-stop")), i18n("Pause"), this);
     connect(monitorPause, &QAction::triggered, this, &MonitorManager::slotPause);

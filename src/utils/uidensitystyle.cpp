@@ -7,12 +7,20 @@
 
 #include "colorcontrast.h"
 
+#include <KColorUtils>
+#include <QAction>
 #include <QApplication>
 #include <QLayout>
+#include <QMenu>
 #include <QPainter>
 #include <QTabBar>
+#include <QStyleOptionMenuItem>
 #include <QStyleOptionTab>
 #include <QWidget>
+
+namespace {
+constexpr auto menuRowDividersProperty = "kdenliveMenuRowDividers";
+}
 
 UiDensityStyle::UiDensityStyle(const QString &baseStyle, Density density)
     : QProxyStyle(baseStyle)
@@ -108,6 +116,38 @@ void UiDensityStyle::drawControl(ControlElement element, const QStyleOption *opt
         QProxyStyle::drawControl(element, &adjusted, painter, widget);
         return;
     }
+    if (element == CE_MenuItem && widget && widget->property(menuRowDividersProperty).toBool()) {
+        const auto *item = qstyleoption_cast<const QStyleOptionMenuItem *>(option);
+        if (item && (item->menuItemType == QStyleOptionMenuItem::Normal || item->menuItemType == QStyleOptionMenuItem::DefaultItem
+                     || item->menuItemType == QStyleOptionMenuItem::SubMenu)) {
+            const bool selected = item->state.testFlag(State_Enabled) && item->state.testFlag(State_Selected);
+            const QColor background = item->palette.window().color();
+            const QColor foreground = item->palette.windowText().color();
+            QColor divider = KColorUtils::mix(background, foreground, 0.15);
+            if (selected) {
+                const QColor accent = item->palette.highlight().color();
+                const QColor surface = KColorUtils::mix(background, accent, 0.17);
+                painter->fillRect(item->rect, surface);
+                QStyleOptionMenuItem contents(*item);
+                // The copied option contains the base fields only.
+                contents.version = QStyleOptionMenuItem::Version;
+                contents.state &= ~(State_Selected | State_MouseOver);
+                contents.palette.setColor(QPalette::Window, surface);
+                contents.palette.setColor(QPalette::Base, surface);
+                contents.palette.setColor(QPalette::Button, surface);
+                const QColor text = ColorContrast::readableTextColor(surface, foreground);
+                contents.palette.setColor(QPalette::WindowText, text);
+                contents.palette.setColor(QPalette::Text, text);
+                contents.palette.setColor(QPalette::ButtonText, text);
+                QProxyStyle::drawControl(element, &contents, painter, widget);
+                divider = KColorUtils::mix(surface, accent, 0.6);
+            } else {
+                QProxyStyle::drawControl(element, item, painter, widget);
+            }
+            painter->fillRect(item->rect.left(), item->rect.bottom(), item->rect.width(), 1, divider);
+            return;
+        }
+    }
     QProxyStyle::drawControl(element, option, painter, widget);
 }
 
@@ -125,4 +165,17 @@ void applyUiDensity(int density)
 
     const QString baseStyle = app->style()->objectName();
     app->setStyle(new UiDensityStyle(baseStyle, static_cast<UiDensityStyle::Density>(density)));
+}
+
+void addMenuRowDividers(QMenu *menu)
+{
+    if (menu->property(menuRowDividersProperty).toBool()) {
+        return;
+    }
+    menu->setProperty(menuRowDividersProperty, true);
+    for (const QAction *action : menu->actions()) {
+        if (QMenu *submenu = action->menu()) {
+            addMenuRowDividers(submenu);
+        }
+    }
 }

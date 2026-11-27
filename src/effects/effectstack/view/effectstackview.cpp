@@ -471,8 +471,7 @@ void EffectStackView::loadEffects()
         m_effectsTree->setIndexWidget(ix, view);
         auto *del = static_cast<WidgetDelegate *>(m_effectsTree->itemDelegateForIndex(ix));
         del->setHeight(ix, view->height());
-        view->buttonUp->setEnabled(i > 0);
-        view->buttonDown->setEnabled(i < max - 1);
+        view->adjustButtons(i, max);
     }
     lock.unlock();
     if (activeIndex.isValid()) {
@@ -675,6 +674,22 @@ bool EffectStackView::addEffect(const QString &effectId)
 bool EffectStackView::isEmpty() const
 {
     return m_model == nullptr ? true : m_model->rowCount() == 0;
+}
+
+bool EffectStackView::hasVisibleControls() const
+{
+    if (!m_model) {
+        return false;
+    }
+    if (!m_builtStack->isHidden()) {
+        return true;
+    }
+    for (int row = 0; row < m_filter->rowCount(); ++row) {
+        if (qobject_cast<CollapsibleEffectView *>(m_effectsTree->indexWidget(m_filter->index(row, 0)))) {
+            return true;
+        }
+    }
+    return false;
 }
 
 void EffectStackView::enableStack(bool enable)

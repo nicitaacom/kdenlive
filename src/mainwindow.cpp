@@ -364,11 +364,11 @@ void MainWindow::init()
     screenGrabDock->close();
 
     // Sequence actions
-    QAction *nextSequence = new QAction(QIcon::fromTheme(QStringLiteral("go-next")), i18n("Switch to next Sequence"), this);
+    QAction *nextSequence = new QAction(QIcon::fromTheme(QStringLiteral("go-next")), i18n("Next Sequence"), this);
     addAction(QStringLiteral("sequence_next"), nextSequence, QKeySequence::NextChild);
     connect(nextSequence, &QAction::triggered, m_timelineTabs, &TimelineTabs::slotNextSequence);
 
-    QAction *prevSequence = new QAction(QIcon::fromTheme(QStringLiteral("go-previous")), i18n("Switch to previous Sequence"), this);
+    QAction *prevSequence = new QAction(QIcon::fromTheme(QStringLiteral("go-previous")), i18n("Previous Sequence"), this);
     addAction(QStringLiteral("sequence_previous"), prevSequence, QKeySequence::PreviousChild);
     connect(prevSequence, &QAction::triggered, m_timelineTabs, &TimelineTabs::slotPreviousSequence);
 
@@ -1129,6 +1129,47 @@ void MainWindow::loadContainerActions()
     // Build all actions using the static_cast<QMenu *>(factory()->container method
     // That need to be rebuild when updating the ui.rc file
 
+    // Apply to the live menu so saved XMLGUI toolbars and shortcuts can be retained.
+    const auto menuFor = [this](const QString &name) { return qobject_cast<QMenu *>(factory()->container(name, this)); };
+    const auto styleSequenceSubmenu = [&menuFor](const QString &name, const QString &icon, const QString &title = {}) {
+        if (auto *menu = menuFor(name)) {
+            menu->setIcon(QIcon::fromTheme(icon));
+            if (!title.isEmpty()) {
+                menu->setTitle(title);
+            }
+        }
+    };
+    if (auto *sequenceMenu = menuFor(QStringLiteral("sequence"))) {
+        addMenuRowDividers(sequenceMenu);
+        styleSequenceSubmenu(QStringLiteral("current_item"), QStringLiteral("transform-move"));
+        styleSequenceSubmenu(QStringLiteral("current_clip"), QStringLiteral("kdenlive-show-video"));
+        styleSequenceSubmenu(QStringLiteral("selection_export"), QStringLiteral("document-save-as"));
+        styleSequenceSubmenu(QStringLiteral("keyboard_insert"), QStringLiteral("list-add"), i18n("Insert and Overwrite"));
+        styleSequenceSubmenu(QStringLiteral("keyboard_remove"), QStringLiteral("edit-cut"), i18n("Extract and Lift"));
+        styleSequenceSubmenu(QStringLiteral("current_track"), QStringLiteral("object-order-lower"));
+        styleSequenceSubmenu(QStringLiteral("timeline_display"), QStringLiteral("view-list-details"));
+    }
+    if (auto *subtitlesMenu = menuFor(QStringLiteral("subtitles"))) {
+        auto *add = actionCollection()->action(QStringLiteral("add_subtitle"));
+        auto *manage = actionCollection()->action(QStringLiteral("manage_subtitle"));
+        const auto actions = subtitlesMenu->actions();
+        if (actions.contains(add) && actions.contains(manage)) {
+            subtitlesMenu->removeAction(add);
+            subtitlesMenu->insertAction(manage, add);
+        }
+        auto *disable = actionCollection()->action(QStringLiteral("disable_subtitle"));
+        auto *lock = actionCollection()->action(QStringLiteral("lock_subtitle"));
+        connect(subtitlesMenu, &QMenu::aboutToShow, this, [this, disable, lock] {
+            auto *timeline = getCurrentTimeline();
+            const auto *controller = timeline ? timeline->controller() : nullptr;
+            const bool hasSubtitles = timeline && timeline->hasSubtitles();
+            disable->setEnabled(hasSubtitles);
+            disable->setChecked(controller && controller->subtitlesDisabled());
+            lock->setEnabled(hasSubtitles);
+            lock->setChecked(controller && controller->subtitlesLocked());
+        });
+    }
+
     // Redirect help entry to our own function
     // First delete the default help action
     QAction *officialHelp = actionCollection()->action(KStandardAction::name(KStandardAction::HelpContents));
@@ -1602,7 +1643,7 @@ void MainWindow::setupActions()
     addAction(QStringLiteral("timeline_timecode"), m_timeFormatButton);
     actionCollection()->setShortcutsConfigurable(m_timeFormatButton, false);
 
-    m_buttonSubtitleEditTool = new QAction(QIcon::fromTheme(QStringLiteral("add-subtitle")), i18n("Edit Subtitle Tool"), this);
+    m_buttonSubtitleEditTool = new QAction(QIcon::fromTheme(QStringLiteral("add-subtitle")), i18n("Show Subtitle Track"), this);
     m_buttonSubtitleEditTool->setWhatsThis(xi18nc("@info:whatsthis", "Toggles the subtitle track in the timeline."));
     m_buttonSubtitleEditTool->setCheckable(true);
     m_buttonSubtitleEditTool->setChecked(false);
@@ -2530,8 +2571,12 @@ void MainWindow::setupActions()
 
     addAction(QStringLiteral("add_subtitle"), i18n("Add Subtitle"), this, SLOT(slotAddSubtitle()), QIcon::fromTheme(QStringLiteral("list-add")),
               Qt::SHIFT | Qt::Key_S);
-    addAction(QStringLiteral("disable_subtitle"), i18n("Disable Subtitle"), this, SLOT(slotDisableSubtitle()), QIcon::fromTheme(QStringLiteral("view-hidden")));
-    addAction(QStringLiteral("lock_subtitle"), i18n("Lock Subtitle"), this, SLOT(slotLockSubtitle()), QIcon::fromTheme(QStringLiteral("lock")));
+    auto *disableSubtitle = addAction(QStringLiteral("disable_subtitle"), i18n("Disable Subtitles"), this, SLOT(slotDisableSubtitle()),
+                                      QIcon::fromTheme(QStringLiteral("view-hidden")));
+    disableSubtitle->setCheckable(true);
+    auto *lockSubtitle = addAction(QStringLiteral("lock_subtitle"), i18n("Lock Subtitle Track"), this, SLOT(slotLockSubtitle()),
+                                   QIcon::fromTheme(QStringLiteral("lock")));
+    lockSubtitle->setCheckable(true);
 
     addAction(QStringLiteral("manage_subtitle"), i18n("Manage Subtitles"), this, SLOT(slotManageSubtitle()),
               QIcon::fromTheme(QStringLiteral("settings-configure")));
@@ -5757,9 +5802,6 @@ bool MainWindow::eventFilter(QObject *object, QEvent *event)
         }
         break;
     case QEvent::ApplicationPaletteChange: {
-        if (m_assetPanel) {
-            m_assetPanel->clear();
-        }
         if (m_clipMonitor) {
             m_clipMonitor->setPalette(qApp->palette());
         }

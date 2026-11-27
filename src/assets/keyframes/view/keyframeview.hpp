@@ -84,9 +84,6 @@ private:
     double m_clickOffset;
     int m_size;
 
-    QColor m_colSelected;
-    QColor m_colKeyframe;
-    QColor m_colKeyframeBg;
     QMetaObject::Connection m_centerConnection;
 
 Q_SIGNALS:

@@ -65,6 +65,7 @@ SPDX-License-Identifier: GPL-3.0-only OR LicenseRef-KDE-Accepted-GPL
 
 #include <KActionMenu>
 #include <KColorScheme>
+#include <KColorUtils>
 #include <KIO/ApplicationLauncherJob>
 #include <KIO/FileCopyJob>
 #include <KIO/OpenFileManagerWindowJob>
@@ -724,13 +725,12 @@ public:
     void paint(QPainter *painter, const QStyleOptionViewItem &option, const QModelIndex &index) const override
     {
         if (!index.data().isNull()) {
+            painter->save();
             painter->setRenderHint(QPainter::SmoothPixmapTransform, true);
             QStyleOptionViewItem opt(option);
             initStyleOption(&opt, index);
-            // QStyledItemDelegate::paint(painter, opt, index);
             QStyle *style = opt.widget ? opt.widget->style() : QApplication::style();
             style->drawPrimitive(QStyle::PE_PanelItemViewItem, &opt, painter, opt.widget);
-            // style->drawControl(QStyle::CE_ItemViewItem, &opt, painter, opt.widget);
             QRect r = opt.rect;
             r.setHeight(r.width() / pCore->getCurrentDar());
             int type = index.data(AbstractProjectItem::ItemTypeRole).toInt();
@@ -747,7 +747,6 @@ public:
             QRect textRect = opt.rect;
             const int textMargin = style->pixelMetric(QStyle::PM_FocusFrameHMargin) + 1;
             textRect.adjust(textMargin, 0, -textMargin, -textMargin);
-            QRectF bounding;
             QString itemText = index.data(AbstractProjectItem::DataName).toString();
             // Draw usage counter
             const QString usage = isFolder ? QString() : index.data(AbstractProjectItem::UsageCount).toString();
@@ -763,9 +762,19 @@ public:
                     itemText = option.fontMetrics.elidedText(itemText, Qt::ElideRight, textRect.width());
                 }
             }
-            painter->drawText(textRect, Qt::AlignCenter | Qt::AlignBottom, itemText, &bounding);
+            if (opt.state.testFlag(QStyle::State_Selected)) {
+                const QColor background = KColorUtils::mix(opt.palette.base().color(), opt.palette.highlight().color(), 0.22);
+                QRect caption = textRect.adjusted(-1, 0, 1, 1);
+                caption.setTop(textRect.bottom() - opt.fontMetrics.height());
+                painter->fillRect(caption, background);
+                painter->setPen(ColorContrast::readableTextColor(background, opt.palette.text().color()));
+            } else {
+                painter->setPen(opt.palette.text().color());
+            }
+            painter->drawText(textRect, Qt::AlignCenter | Qt::AlignBottom, itemText);
 
             if (isFolder) {
+                painter->restore();
                 return;
             }
 
@@ -802,28 +811,20 @@ public:
             bool hasAudioAndVideo = index.data(AbstractProjectItem::ClipHasAudioAndVideo).toBool();
             if (hasAudioAndVideo && (cType == ClipType::AV || cType == ClipType::Playlist || cType == ClipType::Timeline) &&
                 m_thumbRect.height() > 2.5 * logicalIconSize) {
-                QRect thumbRect = m_thumbRect;
-                thumbRect.setLeft(opt.rect.right() - logicalIconSize - 6);
-                if (opt.state & QStyle::State_MouseOver || !usage.isEmpty()) {
-                    QColor bgColor = option.palette.window().color();
-                    bgColor.setAlphaF(.7);
-                    painter->fillRect(thumbRect, bgColor);
-                }
-                thumbRect.setSize(QSize(logicalIconSize, logicalIconSize));
-                thumbRect.translate(3, 2);
-                QRect videoThumbRect = thumbRect;
-                videoThumbRect.moveTop(thumbRect.bottom() + 2);
+                const QRect audioThumbRect(opt.rect.right() - logicalIconSize - 3, m_thumbRect.top() + 2, logicalIconSize, logicalIconSize);
+                const QRect videoThumbRect = audioThumbRect.translated(0, logicalIconSize + 1);
                 if (opt.state & QStyle::State_MouseOver) {
-                    m_audioDragRect = thumbRect;
+                    m_audioDragRect = audioThumbRect;
                     m_videoDragRect = videoThumbRect;
-                    painter->drawImage(m_audioDragRect.topLeft(), m_audioIcon);
-                    painter->drawImage(m_videoDragRect.topLeft(), m_videoIcon);
+                    drawStreamBadge(painter, audioThumbRect, m_audioIcon, opt.palette, opt.palette.windowText().color());
+                    drawStreamBadge(painter, videoThumbRect, m_videoIcon, opt.palette, opt.palette.windowText().color());
                 } else if (!usage.isEmpty()) {
+                    const QColor accent = opt.palette.highlight().color();
                     if (index.data(AbstractProjectItem::AudioUsed).toBool()) {
-                        painter->drawImage(thumbRect.topLeft(), m_audioUsedIcon);
+                        drawStreamBadge(painter, audioThumbRect, m_audioIcon, opt.palette, accent);
                     }
                     if (index.data(AbstractProjectItem::VideoUsed).toBool()) {
-                        painter->drawImage(videoThumbRect.topLeft(), m_videoUsedIcon);
+                        drawStreamBadge(painter, videoThumbRect, m_videoIcon, opt.palette, accent);
                     }
                 }
             }
@@ -900,6 +901,7 @@ public:
                 QRect thumbRect = m_thumbRect.adjusted(2, 2, 2, 2);
                 warning.paint(painter, thumbRect);
             }
+            painter->restore();
         }
     }
 
@@ -920,6 +922,22 @@ public:
     }
 
 private:
+    static void drawStreamBadge(QPainter *painter, const QRect &rect, const QImage &icon, const QPalette &palette, const QColor &foreground)
+    {
+        const QColor background = palette.window().color();
+        const QColor text = ColorContrast::readableTextColor(background, foreground);
+        QImage glyph = icon;
+        KIconEffect::toMonochrome(glyph, text, text, 1);
+
+        painter->save();
+        painter->setRenderHint(QPainter::Antialiasing);
+        painter->setPen(Qt::NoPen);
+        painter->setBrush(background);
+        painter->drawRoundedRect(rect.adjusted(-2, -1, 2, 1), 3, 3);
+        painter->drawImage(rect.topLeft(), glyph);
+        painter->restore();
+    }
+
     mutable bool m_editorOpen{false};
     mutable QRect m_audioDragRect;
     mutable QRect m_videoDragRect;

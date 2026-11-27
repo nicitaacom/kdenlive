@@ -8,5 +8,6 @@
         <file alias="kde-logo.png">../data/pics/kde-logo.png</file>
         <file alias="splash-background.webp">../data/pics/splash-background.webp</file>
         <file alias="search.svg">../data/pics/search.svg</file>
+        <file alias="effect-stack-empty.svg">../data/pics/effect-stack-empty.svg</file>
     </qresource>
 </RCC>

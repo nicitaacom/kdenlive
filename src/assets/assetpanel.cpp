@@ -18,11 +18,13 @@
 #include "transitions/view/mixstackview.hpp"
 #include "transitions/view/transitionstackview.hpp"
 
+#include "utils/colorcontrast.h"
 #include "view/assetparameterview.hpp"
 
 #include <KColorScheme>
 #include <KColorUtils>
 #include <KDualAction>
+#include <KIconEffect>
 #include <KLocalizedString>
 #include <KMessageBox>
 #include <KMessageWidget>
@@ -31,12 +33,15 @@
 #include <QComboBox>
 #include <QFontDatabase>
 #include <QFormLayout>
+#include <QGridLayout>
+#include <QLabel>
 #include <QMenu>
 #include <QScrollArea>
 #include <QScrollBar>
 #include <QToolBar>
 #include <QToolButton>
 #include <QVBoxLayout>
+#include <utility>
 
 AssetPanel::AssetPanel(QWidget *parent)
     : QWidget(parent)
@@ -154,12 +159,47 @@ AssetPanel::AssetPanel(QWidget *parent)
     m_lay->addWidget(buttonToolbar);
     m_lay->setContentsMargins(0, 0, 0, 0);
     m_lay->setSpacing(0);
-    auto *lay = new QVBoxLayout(m_container);
+    auto *content = new QGridLayout(m_container);
+    content->setContentsMargins(0, 0, 0, 0);
+    auto *lay = new QVBoxLayout;
     lay->setContentsMargins(0, 0, 0, 0);
+    content->addLayout(lay, 0, 0);
     lay->addWidget(m_transitionWidget);
     lay->addWidget(m_mixWidget);
     lay->addWidget(m_effectStackWidget);
     lay->addWidget(m_maskManager);
+    m_emptyState = new QWidget(m_container);
+    m_emptyState->setAttribute(Qt::WA_TransparentForMouseEvents);
+    auto *emptyLayout = new QVBoxLayout(m_emptyState);
+    emptyLayout->setContentsMargins(10, 8, 10, 8);
+    emptyLayout->setSpacing(8);
+    m_emptyStateIcon = new QLabel(m_emptyState);
+    m_emptyStateIcon->setAlignment(Qt::AlignCenter);
+    m_emptyStateHint = new QLabel(m_emptyState);
+    m_emptyStateHint->setAlignment(Qt::AlignCenter);
+    m_emptyStateHint->setWordWrap(true);
+    m_emptyStateHint->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
+    emptyLayout->addStretch();
+    emptyLayout->addWidget(m_emptyStateIcon);
+    emptyLayout->addWidget(m_emptyStateHint);
+    emptyLayout->addStretch();
+    content->addWidget(m_emptyState, 0, 0);
+    const auto styleEmptyState = [this]() {
+        auto colors = palette();
+        const QColor surface = m_container->palette().window().color();
+        const QColor text = ColorContrast::readableTextColor(surface, colors.placeholderText().color());
+        colors.setColor(QPalette::WindowText, text);
+        m_emptyStateHint->setPalette(colors);
+
+        const QIcon icon(QStringLiteral(":/pics/effect-stack-empty.svg"));
+        QImage image = icon.pixmap(QSize(40, 40), devicePixelRatioF()).toImage();
+        const QColor tint = ColorContrast::readableTextColor(surface, colors.highlight().color());
+        KIconEffect::toMonochrome(image, tint, tint, 1);
+        m_emptyStateIcon->setPixmap(QPixmap::fromImage(std::move(image)));
+    };
+    styleEmptyState();
+    connect(pCore.get(), &Core::updatePalette, this, styleEmptyState);
+
     m_sc = new QScrollArea;
     m_sc->setHorizontalScrollBarPolicy(Qt::ScrollBarAsNeeded);
     m_sc->setVerticalScrollBarPolicy(Qt::ScrollBarAsNeeded);
@@ -177,6 +217,7 @@ AssetPanel::AssetPanel(QWidget *parent)
     m_mixWidget->setVisible(false);
     m_effectStackWidget->setVisible(false);
     m_maskManager->setVisible(false);
+    updateEmptyState();
     connect(this, &AssetPanel::slotSwitchCollapseAll, m_effectStackWidget, &EffectStackView::slotSwitchCollapseAll);
     connect(m_effectStackWidget, &EffectStackView::checkScrollBar, this, &AssetPanel::slotCheckWheelEventFilter);
     connect(m_effectStackWidget, &EffectStackView::scrollView, this, &AssetPanel::scrollTo);
@@ -189,6 +230,7 @@ AssetPanel::AssetPanel(QWidget *parent)
             m_splitButton->setActive(false);
         }
         m_splitButton->setEnabled(!m_effectStackWidget->isEmpty());
+        updateEmptyState();
     });
     connect(m_maskManager, &MaskManager::progressUpdate, m_effectStackWidget, &EffectStackView::updateSamProgress);
     connect(m_transitionWidget, &TransitionStackView::seekToTransPos, this, &AssetPanel::seekToPos);
@@ -218,6 +260,7 @@ void AssetPanel::showTransition(int tid, const std::shared_ptr<AssetParameterMod
     m_timelineButton->setVisible(true);
     QSize s = pCore->getCompositionSizeOnTrack(id);
     m_transitionWidget->setModel(transitionModel, s, true);
+    updateEmptyState();
 }
 
 void AssetPanel::showMix(int cid, const std::shared_ptr<AssetParameterModel> &transitionModel, bool refreshOnly)
@@ -244,6 +287,7 @@ void AssetPanel::showMix(int cid, const std::shared_ptr<AssetParameterModel> &tr
     m_mixWidget->setVisible(true);
     m_switchCompoButton->setCurrentIndex(m_switchCompoButton->findData(transitionModel->getAssetId()));
     m_mixWidget->setModel(transitionModel, QSize(), true);
+    updateEmptyState();
 }
 
 void AssetPanel::showEffectStack(const QString &itemName, const std::shared_ptr<EffectStackModel> &effectsModel, QSize frameSize, bool showKeyframes)
@@ -315,6 +359,7 @@ void AssetPanel::showEffectStack(const QString &itemName, const std::shared_ptr<
     } else {
         m_effectStackWidget->setVisible(true);
     }
+    updateEmptyState();
 }
 
 void AssetPanel::clearAssetPanel(int itemId)
@@ -370,6 +415,20 @@ void AssetPanel::clear()
     m_effectStackWidget->unsetModel();
     m_maskManager->setOwner(ObjectId(KdenliveObjectType::NoItem, {}));
     m_assetTitle->clear();
+    updateEmptyState();
+}
+
+void AssetPanel::updateEmptyState()
+{
+    const bool showStack = !m_effectStackWidget->isHidden();
+    const bool showPlaceholder = m_transitionWidget->isHidden() && m_mixWidget->isHidden() && m_maskManager->isHidden()
+        && (!showStack || !m_effectStackWidget->hasVisibleControls());
+
+    if (showPlaceholder) {
+        m_emptyStateHint->setText(showStack ? i18n("Choose an effect to add it here.") : i18n("Select a clip, track, or composition."));
+        m_emptyState->raise();
+    }
+    m_emptyState->setVisible(showPlaceholder);
 }
 
 void AssetPanel::processSplitEffect(bool enable)
@@ -572,6 +631,7 @@ void AssetPanel::slotShowMaskPanel()
         m_transitionWidget->setVisible(false);
         m_maskManager->setVisible(false);
     }
+    updateEmptyState();
 }
 
 bool AssetPanel::hasRunningTask() const

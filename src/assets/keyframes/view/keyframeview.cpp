@@ -14,7 +14,6 @@
 #include <QStylePainter>
 #include <QtMath>
 
-#include <KColorScheme>
 #include <QFontDatabase>
 #include <utility>
 
@@ -42,10 +41,6 @@ KeyframeView::KeyframeView(std::shared_ptr<KeyframeModelList> model, int duratio
     setMouseTracking(true);
     setMinimumSize(QSize(150, 20));
     setFont(QFontDatabase::systemFont(QFontDatabase::SmallestReadableFont));
-    QPalette p = palette();
-    KColorScheme scheme(p.currentColorGroup(), KColorScheme::Window);
-    m_colSelected = palette().highlight().color();
-    m_colKeyframe = scheme.foreground(KColorScheme::NormalText).color();
     m_size = QFontInfo(font()).pixelSize() * 3;
     m_lineHeight = int(m_size / 2.1);
     m_zoomHeight = m_size * 3 / 4;
@@ -592,6 +587,7 @@ void KeyframeView::paintEvent(QPaintEvent *event)
     Q_UNUSED(event)
 
     QStylePainter p(this);
+    const QPalette colors = palette();
     int maxWidth = width() - 2 * m_offset;
     if (m_duration > 1) {
         m_scale = maxWidth / double(m_duration - 1);
@@ -667,9 +663,9 @@ void KeyframeView::paintEvent(QPaintEvent *event)
         } else if (selecteds.contains(kfrIx)) {
             p.setBrush(Qt::darkRed);
         } else if (pos == m_hoverKeyframe) {
-            p.setBrush(m_colSelected);
+            p.setBrush(colors.highlight());
         } else {
-            p.setBrush(m_colKeyframe);
+            p.setBrush(colors.windowText());
         }
         scaledPos -= m_zoomStart;
         scaledPos *= m_zoomFactor;
@@ -693,12 +689,10 @@ void KeyframeView::paintEvent(QPaintEvent *event)
         kfrIx++;
     }
 
-    p.setPen(palette().dark().color());
-
     /*
      * Time-"line"
      */
-    p.setPen(m_colKeyframe);
+    p.setPen(colors.windowText().color());
     p.drawLine(m_offset, m_lineHeight, width() - m_offset, m_lineHeight);
     p.drawLine(m_offset, m_lineHeight - headOffset / 2, m_offset, m_lineHeight + headOffset / 2);
     p.drawLine(width() - m_offset, m_lineHeight - headOffset / 2, width() - m_offset, m_lineHeight + headOffset / 2);
@@ -717,7 +711,7 @@ void KeyframeView::paintEvent(QPaintEvent *event)
             QPolygonF position = QPolygonF() << QPointF(-cursorwidth, m_zoomHeight - 3) << QPointF(cursorwidth, m_zoomHeight - 3)
                                              << QPointF(0, m_lineHeight + 1);
             position.translate(scaledPos, 0);
-            p.setBrush(m_colKeyframe);
+            p.setBrush(colors.windowText());
             p.drawPolygon(position);
         }
     }

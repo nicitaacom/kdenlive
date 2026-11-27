@@ -85,6 +85,11 @@ protected:
     MaskManager *m_maskManager{nullptr};
 
 private:
+    void updateEmptyState();
+
+    QWidget *m_emptyState;
+    QLabel *m_emptyStateIcon;
+    QLabel *m_emptyStateHint;
     QAction *m_compositionHelpLink;
     QMenu *m_applyEffectGroups;
     QAction *m_saveEffectStack;

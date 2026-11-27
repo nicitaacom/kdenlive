@@ -16,9 +16,13 @@
 #include "filefilter.h"
 #include "kdenlivesettings.h"
 #include "monitor/monitor.h"
+#include "utils/colorcontrast.h"
 #include "utils/qstringutils.h"
 #include "widgets/dragvalue.h"
 
+#include <QAbstractButton>
+#include <QAbstractSlider>
+#include <QApplication>
 #include <QComboBox>
 #include <QDialog>
 #include <QFileDialog>
@@ -26,6 +30,7 @@
 #include <QFormLayout>
 #include <QInputDialog>
 #include <QLabel>
+#include <QLineEdit>
 #include <QMenu>
 #include <QMimeData>
 #include <QPointer>
@@ -37,7 +42,6 @@
 #include <QVBoxLayout>
 #include <QWheelEvent>
 
-#include <KColorScheme>
 #include <KColorUtils>
 #include <KDualAction>
 #include <KLocalizedString>
@@ -54,41 +58,9 @@ CollapsibleEffectView::CollapsibleEffectView(const QString &effectName, const st
 {
     setFocusPolicy(Qt::ClickFocus);
     const QString effectId = effectModel->getAssetId();
-    buttonUp->setIcon(QIcon::fromTheme(QStringLiteral("selection-raise")));
-    buttonUp->setToolTip(i18n("Move effect up"));
-    buttonUp->setWhatsThis(xi18nc(
-        "@info:whatsthis", "Moves the effect above the one right above it. Effects are handled sequentially from top to bottom so sequence is important."));
-    buttonDown->setIcon(QIcon::fromTheme(QStringLiteral("selection-lower")));
-    buttonDown->setToolTip(i18n("Move effect down"));
-    buttonDown->setWhatsThis(xi18nc(
-        "@info:whatsthis", "Moves the effect below the one right below it. Effects are handled sequentially from top to bottom so sequence is important."));
-
-    QPalette pal = palette();
-    KColorScheme scheme(QApplication::palette().currentColorGroup(), KColorScheme::View);
-    m_bgColor = pal.color(QPalette::Active, QPalette::Window);
-    m_bgColorTitle = pal.color(QPalette::Active, QPalette::AlternateBase);
-    // scheme.background(KColorScheme::AlternateBackground).color();
-    // palette().color(QPalette::Active, QPalette::Window);
-    QColor selected_bg = scheme.decoration(KColorScheme::FocusColor).color();
-    m_hoverColor = KColorUtils::mix(m_bgColor, selected_bg, 0.07);
-    m_hoverColorTitle = KColorUtils::mix(m_bgColor, selected_bg, 0.1);
-    QColor hoverColor = scheme.decoration(KColorScheme::HoverColor).color();
-    m_activeColor = KColorUtils::mix(m_bgColor, hoverColor, 0.2);
-    m_activeColorTitle = KColorUtils::mix(m_bgColor, hoverColor, 0.3);
-
-    pal.setColor(QPalette::Inactive, QPalette::Text, pal.shadow().color());
-    pal.setColor(QPalette::Active, QPalette::Text, pal.shadow().color());
-    border_frame->setPalette(pal);
-
-    if (effectId == QLatin1String("speed")) {
-        // Speed effect is a "pseudo" effect, cannot be moved
-        buttonUp->setVisible(false);
-        buttonDown->setVisible(false);
-        m_isMovable = false;
-        setAcceptDrops(false);
-    } else {
-        setAcceptDrops(true);
-    }
+    // Speed is a pseudo-effect and cannot be moved.
+    m_isMovable = effectId != QLatin1String("speed");
+    setAcceptDrops(m_isMovable);
 
     setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Maximum);
     m_collapse = new KDualAction(i18n("Collapse Effect"), i18n("Expand Effect"), this);
@@ -97,15 +69,6 @@ CollapsibleEffectView::CollapsibleEffectView(const QString &effectName, const st
     collapseButton->installEventFilter(this);
     m_collapse->setActive(m_model->isCollapsed());
     connect(m_collapse, &KDualAction::activeChanged, this, &CollapsibleEffectView::slotSwitch);
-    infoButton->setIcon(QIcon::fromTheme(QStringLiteral("help-about")));
-    infoButton->setToolTip(i18n("Open effect documentation in browser"));
-    connect(infoButton, &QToolButton::clicked, this, [this]() {
-        const QString id = m_model->getAssetId();
-        AssetListType::AssetType type = EffectsRepository::get()->getType(id);
-        const QUrl link(AssetListWidget::buildLink(id, type));
-        pCore->openDocumentationLink(link);
-    });
-
     if (effectModel->rowCount() == 0) {
         // Effect has no parameter
         m_collapse->setInactiveIcon(QIcon::fromTheme(QStringLiteral("tools-wizard")));
@@ -119,8 +82,8 @@ CollapsibleEffectView::CollapsibleEffectView(const QString &effectName, const st
     title = new KSqueezedTextLabel(this);
     title->setToolTip(effectName);
     title->setTextElideMode(Qt::ElideRight);
-    title->setSizePolicy(QSizePolicy::MinimumExpanding, QSizePolicy::Preferred);
-    l->insertWidget(1, title);
+    title->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
+    l->insertWidget(1, title, 1);
 
     updateGroupedInstances();
 
@@ -155,7 +118,6 @@ CollapsibleEffectView::CollapsibleEffectView(const QString &effectName, const st
     }
     connect(m_enabledButton, &KDualAction::activeChangedByUser, this, &CollapsibleEffectView::slotDisable);
 
-    frame->setMinimumHeight(collapseButton->sizeHint().height());
     connect(m_model.get(), &AssetParameterModel::showEffectZone, this, [this](ObjectId id, QPair<int, int> inOut, bool checked) {
         m_inOutButton->setChecked(checked);
         zoneFrame->setFixedHeight(checked ? frame->height() : 0);
@@ -249,7 +211,6 @@ CollapsibleEffectView::CollapsibleEffectView(const QString &effectName, const st
     m_inOutButton = new QAction(QIcon::fromTheme(QStringLiteral("zoom-fit-width")), i18n("Use effect zone"), this);
     m_inOutButton->setWhatsThis(xi18nc("@info:whatsthis", "Toggles the display of the effect zone."));
     m_inOutButton->setCheckable(true);
-    inOutButton->setDefaultAction(m_inOutButton);
     m_inOutButton->setChecked(m_model->hasForcedInOut());
     if (m_inOutButton->isChecked()) {
         QPair<int, int> inOut = m_model->getInOut();
@@ -261,8 +222,7 @@ CollapsibleEffectView::CollapsibleEffectView(const QString &effectName, const st
     } else {
         zoneFrame->setFixedHeight(0);
     }
-    bool displayBuiltInEffect = KdenliveSettings::enableBuiltInEffects() && m_model->isBuiltIn();
-    inOutButton->setVisible(m_model->getOwnerId().type != KdenliveObjectType::TimelineClip && !displayBuiltInEffect);
+    const bool displayBuiltInEffect = KdenliveSettings::enableBuiltInEffects() && m_model->isBuiltIn();
     connect(m_inPos, &TimecodeDisplay::timeCodeEditingFinished, this, &CollapsibleEffectView::updateEffectZone);
     connect(m_outPos, &TimecodeDisplay::timeCodeEditingFinished, this, &CollapsibleEffectView::updateEffectZone);
     connect(m_inOutButton, &QAction::triggered, this, &CollapsibleEffectView::switchInOut);
@@ -310,24 +270,37 @@ CollapsibleEffectView::CollapsibleEffectView(const QString &effectName, const st
         m_view->toggleKeyframes(false);
         m_keyframesButton->setActive(true);
     }
-    // Presets
-    presetButton->setIcon(QIcon::fromTheme(QStringLiteral("adjustlevels")));
-    presetButton->setMenu(m_view->presetMenu());
-    presetButton->setToolTip(i18n("Presets"));
-    presetButton->setWhatsThis(xi18nc("@info:whatsthis", "Opens a list of advanced options to manage presets for the effect."));
-
+    auto *optionsMenu = new QMenu(optionsButton);
+    optionsButton->setIcon(QIcon::fromTheme(QStringLiteral("view-more-symbolic"), QIcon::fromTheme(QStringLiteral("application-menu"))));
+    optionsButton->setToolTip(i18n("Effect options"));
+    optionsButton->setAccessibleName(i18n("Options for %1", effectName));
+    optionsButton->setMenu(optionsMenu);
+    optionsMenu->addAction(m_inOutButton);
+    auto *presetMenu = m_view->presetMenu();
+    presetMenu->setTitle(i18n("Presets"));
+    presetMenu->setIcon(QIcon::fromTheme(QStringLiteral("adjustlevels")));
+    auto *presetsAction = optionsMenu->addMenu(presetMenu);
     connect(m_view, &AssetParameterView::saveEffect, this, [this] { slotSaveEffect(); });
-    connect(buttonUp, &QAbstractButton::clicked, this, &CollapsibleEffectView::slotEffectUp);
-    connect(buttonDown, &QAbstractButton::clicked, this, &CollapsibleEffectView::slotEffectDown);
+
+    optionsMenu->addSeparator();
+    m_moveUpAction = optionsMenu->addAction(QIcon::fromTheme(QStringLiteral("selection-raise")), i18n("Move Effect Up"), this,
+                                           &CollapsibleEffectView::slotEffectUp);
+    m_moveDownAction = optionsMenu->addAction(QIcon::fromTheme(QStringLiteral("selection-lower")), i18n("Move Effect Down"), this,
+                                             &CollapsibleEffectView::slotEffectDown);
+    m_moveUpAction->setVisible(m_isMovable && !displayBuiltInEffect);
+    m_moveDownAction->setVisible(m_isMovable && !displayBuiltInEffect);
+    optionsMenu->addAction(QIcon::fromTheme(QStringLiteral("help-about")), i18n("Effect Documentation"), this, [this]() {
+        const QString id = m_model->getAssetId();
+        const auto type = EffectsRepository::get()->getType(id);
+        pCore->openDocumentationLink(QUrl(AssetListWidget::buildLink(id, type)));
+    });
+    optionsMenu->addSeparator();
+
     if (displayBuiltInEffect) {
-        buttonUp->hide();
-        buttonDown->hide();
-        // On builtin effects, delete button becomes a reset button
-        buttonDel->setIcon(QIcon::fromTheme(QStringLiteral("edit-reset")));
-        buttonDel->setToolTip(i18n("Reset Effect"));
-        connect(buttonDel, &QToolButton::clicked, this, &CollapsibleEffectView::slotResetEffect);
-        connect(m_model.get(), &AssetParameterModel::enabledChange, this, [this](bool enable) {
-            presetButton->setEnabled(enable);
+        optionsMenu->addAction(QIcon::fromTheme(QStringLiteral("edit-reset")), i18n("Reset Effect"), this, &CollapsibleEffectView::slotResetEffect);
+        presetsAction->setEnabled(m_model->isAssetEnabled());
+        connect(m_model.get(), &AssetParameterModel::enabledChange, this, [this, presetsAction](bool enable) {
+            presetsAction->setEnabled(enable);
             if (m_model->isAssetEnabled() != enable) {
                 m_model->setAssetEnabled(enable, false);
                 pCore->getMonitor(m_model->monitorId)->slotShowEffectScene(needsMonitorEffectScene());
@@ -341,11 +314,38 @@ CollapsibleEffectView::CollapsibleEffectView(const QString &effectName, const st
             connect(pCore.get(), &Core::enableBuildInTransform, this, &CollapsibleEffectView::enableAndExpand, Qt::QueuedConnection);
         }
     } else {
-        buttonDel->setIcon(QIcon::fromTheme(QStringLiteral("edit-delete")));
-        buttonDel->setToolTip(i18n("Delete effect"));
-        buttonDel->setWhatsThis(xi18nc("@info:whatsthis", "Deletes the effect from the effect stack."));
-        connect(buttonDel, &QAbstractButton::clicked, this, &CollapsibleEffectView::slotDeleteEffect);
+        optionsMenu->addAction(QIcon::fromTheme(QStringLiteral("edit-delete")), i18n("Delete Effect"), this, &CollapsibleEffectView::slotDeleteEffect);
     }
+    frame->setMinimumHeight(frame->sizeHint().height());
+    refreshPalette(false);
+    connect(pCore.get(), &Core::updatePalette, this, [this]() {
+        refreshPalette(underMouse());
+        const QPalette body = decoframe->palette();
+        const QPalette header = frame->palette();
+        const auto refreshControls = [this](QWidget *container, const QPalette &colors) {
+            for (auto *control : container->findChildren<QWidget *>()) {
+                if (control == m_effectInstances) {
+                    continue;
+                }
+                if (auto *timecode = qobject_cast<TimecodeDisplay *>(control)) {
+                    QPalette timecodeColors = colors;
+                    timecodeColors.setColor(QPalette::Base, Qt::transparent);
+                    timecodeColors.setBrush(QPalette::Active, QPalette::Text, colors.brush(QPalette::Active, QPalette::WindowText));
+                    timecodeColors.setBrush(QPalette::Inactive, QPalette::Text, colors.brush(QPalette::Inactive, QPalette::WindowText));
+                    timecode->setPalette(timecodeColors);
+                    if (auto *edit = timecode->findChild<QLineEdit *>(QString(), Qt::FindDirectChildrenOnly)) {
+                        edit->setPalette(timecodeColors);
+                    }
+                } else if (qobject_cast<QLabel *>(control) || qobject_cast<QAbstractButton *>(control) || qobject_cast<QAbstractSlider *>(control) ||
+                           qobject_cast<QComboBox *>(control) || qobject_cast<DragValue *>(control) || qobject_cast<KeyframeView *>(control)) {
+                    control->setPalette(colors);
+                }
+            }
+        };
+        refreshControls(frame, header);
+        refreshControls(widgetFrame, body);
+        refreshControls(zoneFrame, body);
+    });
 
     const QList<QSpinBox *> spins = findChildren<QSpinBox *>();
     for (QSpinBox *sp : spins) {
@@ -396,17 +396,13 @@ void CollapsibleEffectView::updateGroupedInstances()
     }
     if (groupedInstances > 1) {
         auto *l = static_cast<QHBoxLayout *>(frame->layout());
-        m_effectInstances = new QLabel(this);
-        QPalette pal = m_effectInstances->palette();
-        KColorScheme scheme(QApplication::palette().currentColorGroup(), KColorScheme::View);
-        const QColor bg = scheme.background(KColorScheme::LinkBackground).color();
-        pal.setColor(QPalette::Active, QPalette::Base, bg);
-        m_effectInstances->setPalette(pal);
+        m_effectInstances = new QLabel(frame);
         m_effectInstances->setText(QString::number(groupedInstances));
         m_effectInstances->setToolTip(i18n("%1 instances of this effect in the group", groupedInstances));
         m_effectInstances->setMargin(4);
         m_effectInstances->setAutoFillBackground(true);
         l->insertWidget(1, m_effectInstances);
+        refreshPalette(underMouse());
     }
 }
 
@@ -544,34 +540,58 @@ bool CollapsibleEffectView::isEnabled() const
 
 void CollapsibleEffectView::slotSetTargetEffect(bool active)
 {
-    QPalette pal = border_frame->palette();
-    if (active) {
-        pal.setColor(QPalette::Active, QPalette::Text, pal.highlight().color());
-    } else {
-        pal.setColor(QPalette::Active, QPalette::Text, pal.shadow().color());
+    if (m_isDropTarget != active) {
+        m_isDropTarget = active;
+        refreshPalette(underMouse());
     }
-    border_frame->setPalette(pal);
+}
+
+void CollapsibleEffectView::refreshPalette(bool hovered)
+{
+    const QPalette theme = QApplication::palette();
+    QPalette header = theme;
+    QPalette body = theme;
+    QPalette border = theme;
+    QPalette badge = theme;
+    const qreal tint = m_isActive ? 0.15 : (hovered ? 0.07 : 0.0);
+    for (const auto group : {QPalette::Active, QPalette::Inactive, QPalette::Disabled}) {
+        const QColor accent = theme.color(group, QPalette::Highlight);
+        const QColor window = theme.color(group, QPalette::Window);
+        const QColor foreground = theme.color(group, QPalette::WindowText);
+        const QColor bodyColor = KColorUtils::mix(window, accent, tint * 0.4);
+        const QColor headerColor = KColorUtils::mix(theme.color(group, QPalette::Button), accent, tint);
+        const QColor divider = m_isDropTarget || m_isActive ? accent : KColorUtils::mix(window, foreground, 0.18);
+        body.setColor(group, QPalette::Window, bodyColor);
+        header.setColor(group, QPalette::Window, headerColor);
+        border.setColor(group, QPalette::Window, divider);
+        if (group != QPalette::Disabled) {
+            body.setColor(group, QPalette::WindowText, ColorContrast::readableTextColor(bodyColor, foreground));
+            header.setColor(group, QPalette::WindowText, ColorContrast::readableTextColor(headerColor, foreground));
+        }
+        if (m_effectInstances) {
+            const QColor badgeColor = KColorUtils::mix(headerColor, accent, 0.2);
+            badge.setColor(group, QPalette::Window, badgeColor);
+            badge.setColor(group, QPalette::WindowText, ColorContrast::readableTextColor(badgeColor, foreground));
+        }
+    }
+    decoframe->setPalette(body);
+    frame->setPalette(header);
+    border_frame->setPalette(border);
+    if (m_effectInstances) {
+        m_effectInstances->setPalette(badge);
+    }
 }
 
 void CollapsibleEffectView::slotActivateEffect(bool active)
 {
     m_isActive = active;
-    QPalette pal = palette();
+    refreshPalette(underMouse());
     bool outside = !active;
     if (active) {
-        pal.setColor(QPalette::Active, QPalette::Base, m_activeColor);
-        decoframe->setPalette(pal);
-        pal.setColor(QPalette::Active, QPalette::Base, m_activeColorTitle);
-        frame->setPalette(pal);
         pCore->getMonitor(m_model->monitorId)->slotShowEffectScene(needsMonitorEffectScene());
         if (m_view->keyframesAllowed()) {
             outside = !pCore->itemContainsPos(m_model->getOwnerId(), pCore->getMonitor(m_model->monitorId)->position());
         }
-    } else {
-        pal.setColor(QPalette::Active, QPalette::Base, m_bgColor);
-        decoframe->setPalette(pal);
-        pal.setColor(QPalette::Active, QPalette::Base, m_bgColorTitle);
-        frame->setPalette(pal);
     }
     qDebug() << ":::: ACTIOVATING VIEW: " << active << ", OUTSIDE: " << outside;
     Q_EMIT m_view->initKeyframeView(active, outside);
@@ -598,28 +618,14 @@ void CollapsibleEffectView::wheelEvent(QWheelEvent *e)
 void CollapsibleEffectView::leaveEvent(QEvent *event)
 {
     QWidget::leaveEvent(event);
-    if (!m_isActive) {
-        qDebug() << "::::::::::::::::::::\nLeave EFFECT\n:::::::::::::::::::\n";
-        QPalette pal = palette();
-        pal.setColor(QPalette::Active, QPalette::Base, m_bgColor);
-        decoframe->setPalette(pal);
-        pal.setColor(QPalette::Active, QPalette::Base, m_bgColorTitle);
-        frame->setPalette(pal);
-    }
+    refreshPalette(false);
     pCore->setWidgetKeyBinding(QString());
 }
 
 void CollapsibleEffectView::enterEvent(QEnterEvent *event)
 {
     QWidget::enterEvent(event);
-    if (!m_isActive) {
-        qDebug() << "::::::::::::::::::::\nENBTER EFFECT\n:::::::::::::::::::\n";
-        QPalette pal = palette();
-        pal.setColor(QPalette::Active, QPalette::Base, m_hoverColorTitle);
-        frame->setPalette(pal);
-        pal.setColor(QPalette::Active, QPalette::Base, m_hoverColor);
-        decoframe->setPalette(pal);
-    }
+    refreshPalette(true);
     pCore->setWidgetKeyBinding(i18nc("@info:status", "<b>Drag</b> effect to another timeline clip, track or project clip to copy it. <b>Alt Drag</b> to copy "
                                                      "it to a single item in a group. <b>Shift Drag</b> to focus target on drop."));
 }
@@ -844,8 +850,7 @@ void CollapsibleEffectView::slotSwitch(bool collapse)
     zoneFrame->setFixedHeight(collapse || !m_inOutButton->isChecked() ? 0 : frame->height());
     setFixedHeight(widgetFrame->height() + border_frame->minimumHeight() + frame->minimumHeight() + zoneFrame->height());
     m_model->setCollapsed(collapse);
-    keyframesButton->setVisible(!collapse);
-    inOutButton->setVisible(!collapse);
+    m_inOutButton->setVisible(!collapse);
     Q_EMIT switchHeight(m_model, height());
 }
 
@@ -964,15 +969,13 @@ void CollapsibleEffectView::dragEnterEvent(QDragEnterEvent *event)
 
 void CollapsibleEffectView::dragLeaveEvent(QDragLeaveEvent * /*event*/)
 {
-    QPalette pal = border_frame->palette();
-    pal.setColor(QPalette::Active, QPalette::Text, pal.shadow().color());
-    border_frame->setPalette(pal);
+    slotSetTargetEffect(false);
 }
 
 void CollapsibleEffectView::adjustButtons(int ix, int max)
 {
-    buttonUp->setEnabled(ix > 0);
-    buttonDown->setEnabled(ix < max - 1);
+    m_moveUpAction->setEnabled(ix > 0);
+    m_moveDownAction->setEnabled(ix < max - 1);
 }
 
 SceneType::MonitorSceneType CollapsibleEffectView::needsMonitorEffectScene() const

@@ -33,6 +33,7 @@ SPDX-License-Identifier: GPL-3.0-only OR LicenseRef-KDE-Accepted-GPL
 #include <KLineEdit>
 #include <KMessageBox>
 #include <KOpenWithDialog>
+#include <KPageWidget>
 #include <KService>
 #include <KUrlRequesterDialog>
 #include <kddockwidgets/Config.h>
@@ -41,12 +42,13 @@ SPDX-License-Identifier: GPL-3.0-only OR LicenseRef-KDE-Accepted-GPL
 #include <QAudioDevice>
 #include <QButtonGroup>
 #include <QDir>
-#include <QGuiApplication>
 #include <QInputDialog>
+#include <QListView>
 #include <QMediaDevices>
 #include <QRegularExpression>
 #include <QScreen>
 #include <QSize>
+#include <QStackedWidget>
 #include <QThread>
 #include <QTimer>
 #include <QtConcurrent/QtConcurrentRun>
@@ -131,19 +133,23 @@ KdenliveSettingsDialog::KdenliveSettingsDialog(QMap<QString, QString> mappable_a
 
     initSdlPage(gpuAllowed);
 
-    // Config dialog size
+    const QSize availableSize = screen()->availableGeometry().size();
+    auto *pages = pageWidget();
+    if (auto *navigation = pages->findChild<QListView *>(QString(), Qt::FindDirectChildrenOnly)) {
+        const int scrollbarWidth = navigation->style()->pixelMetric(QStyle::PM_ScrollBarExtent, nullptr, navigation);
+        const int labelWidth = navigation->sizeHintForColumn(0) + 2 * navigation->frameWidth();
+        navigation->setFixedWidth(qMin(labelWidth + scrollbarWidth, availableSize.width() / 3));
+        navigation->setHorizontalScrollMode(QAbstractItemView::ScrollPerPixel);
+    }
+    if (auto *stack = pages->findChild<QStackedWidget *>(QString(), Qt::FindDirectChildrenOnly)) {
+        // Settings pages already scroll. Let the viewport shrink below the largest page's size hint.
+        stack->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Ignored);
+    }
+
     KSharedConfigPtr config = KSharedConfig::openConfig();
     KConfigGroup settingsGroup(config, "settings");
-    QSize optimalSize;
-
-    if (!settingsGroup.exists() || !settingsGroup.hasKey("dialogSize")) {
-        const QSize screenSize = (QGuiApplication::primaryScreen()->availableSize() * 0.9);
-        const QSize targetSize = QSize(1024, 708);
-        optimalSize = targetSize.boundedTo(screenSize);
-    } else {
-        optimalSize = settingsGroup.readEntry("dialogSize", QVariant(size())).toSize();
-    }
-    resize(optimalSize);
+    const QSize preferredSize = settingsGroup.readEntry("dialogSize", QSize(1024, 708));
+    resize(preferredSize.boundedTo(availableSize * 0.9));
 }
 
 // static

@@ -7,6 +7,7 @@
 #include "dragvalue.h"
 
 #include "kdenlivesettings.h"
+#include "utils/colorcontrast.h"
 
 #include <cmath>
 
@@ -647,10 +648,7 @@ DragValue::DragValue(const QString &label, double defaultValue, int decimals, do
         m_intEdit->setAlignment(Qt::AlignCenter);
         m_intEdit->setRange((int)m_minimum, (int)m_maximum);
         m_intEdit->setValue((int)m_default);
-        QPalette pal = m_intEdit->palette();
-        pal.setColor(QPalette::Active, QPalette::Base, pal.mid().color());
         m_intEdit->setAutoFillBackground(true);
-        m_intEdit->setPalette(pal);
         // Try to have all spin boxes of the same size
         m_intEdit->setMinimumWidth(charWidth * 9);
         setMinimumHeight(m_intEdit->minimumHeight());
@@ -674,10 +672,7 @@ DragValue::DragValue(const QString &label, double defaultValue, int decimals, do
         }
         m_doubleEdit->setKeyboardTracking(false);
         m_doubleEdit->setButtonSymbols(QAbstractSpinBox::NoButtons);
-        QPalette pal = m_doubleEdit->palette();
-        pal.setColor(QPalette::Active, QPalette::Base, pal.mid().color());
         m_doubleEdit->setAutoFillBackground(true);
-        m_doubleEdit->setPalette(pal);
         m_doubleEdit->setAlignment(Qt::AlignCenter);
         m_doubleEdit->setRange(m_minimum, m_maximum);
         double factor = 100;
@@ -698,6 +693,7 @@ DragValue::DragValue(const QString &label, double defaultValue, int decimals, do
         connect(m_doubleEdit, SIGNAL(valueChanged(double)), this, SLOT(slotSetValue(double)));
         connect(m_doubleEdit, &QAbstractSpinBox::editingFinished, this, &DragValue::slotEditingFinished);
     }
+    refreshInputPalette();
     if (!showSlider && !isInGroup) {
         l->addStretch(10);
     }
@@ -756,6 +752,27 @@ DragValue::~DragValue()
     delete m_label;
     // delete m_scale;
     // delete m_directUpdate;
+}
+
+void DragValue::changeEvent(QEvent *event)
+{
+    QWidget::changeEvent(event);
+    if (event->type() == QEvent::PaletteChange) {
+        refreshInputPalette();
+    }
+}
+
+void DragValue::refreshInputPalette()
+{
+    QAbstractSpinBox *edit = m_intEdit ? static_cast<QAbstractSpinBox *>(m_intEdit) : m_doubleEdit;
+    if (edit) {
+        QPalette colors = palette();
+        const QColor background = colors.color(QPalette::Active, QPalette::Mid);
+        colors.setColor(QPalette::Active, QPalette::Base, background);
+        colors.setColor(QPalette::Active, QPalette::Text,
+                        ColorContrast::readableTextColor(background, colors.color(QPalette::Active, QPalette::Text)));
+        edit->setPalette(colors);
+    }
 }
 
 QLabel *DragValue::createLabel()

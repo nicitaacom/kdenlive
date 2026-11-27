@@ -58,6 +58,7 @@ public:
     /** @brief Returns true if effectstack is empty
      */
     bool isEmpty() const;
+    bool hasVisibleControls() const;
     /** @brief Enables / disables the stack
      */
     void enableStack(bool enable);

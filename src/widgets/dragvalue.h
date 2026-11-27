@@ -193,6 +193,7 @@ protected:
     virtual void mouseReleaseEvent(QMouseEvent *e);*/
     /** @brief Forwards tab focus to lineedit since it is disabled. */
     bool eventFilter(QObject *watched, QEvent *event) override;
+    void changeEvent(QEvent *event) override;
 
     // virtual void keyPressEvent(QKeyEvent *e);
     // virtual void wheelEvent(QWheelEvent *e);
@@ -210,6 +211,8 @@ private Q_SLOTS:
     void slotSetInTimeline();
 
 private:
+    void refreshInputPalette();
+
     std::function<QMap<int, QPair<QString, double>>()> m_callback;
     double m_maximum;
     double m_minimum;

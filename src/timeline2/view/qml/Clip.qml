@@ -144,18 +144,11 @@ Rectangle {
         signal restorePositionBindings()
     }
 
-    onVisibleChanged: {
-        if (clipRoot.visible) {
-            updateLabelOffset()
-        }
-    }
-
     onScrollStartChanged: {
         if (!clipRoot.visible) {
             return
         }
         //console.log('SCROLL START: ', clipRoot.scrollStart, '; VISIBLE: ', clipRoot.visible)
-        updateLabelOffset()
         if (isAudio && thumbsLoader.item) {
             (thumbsLoader.item as ClipAudioThumbs).reload(1)
         }
@@ -268,11 +261,6 @@ Rectangle {
             }
         }
     }
-    function updateLabelOffset()
-    {
-        nameContainer.anchors.leftMargin = clipRoot.scrollStart > 0 ? (mixContainer.width + labelRect.width > clipRoot.width ? mixContainer.width : Math.max(clipRoot.scrollStart, mixContainer.width + mixBackground.border.width)) : mixContainer.width + mixBackground.border.width
-    }
-
     function updateDrag() {
         var itemPos = Qt.rect(0, 0, clipRoot.width, clipRoot.height)
         clipRoot.initDrag(itemPos)
@@ -574,12 +562,6 @@ Rectangle {
                 anchors.top: parent.top
                 anchors.bottom: parent.bottom
                 width: clipRoot.mixDuration * clipRoot.timeScale
-                onWidthChanged: {
-                    if (clipRoot.visible) {
-                        clipRoot.updateLabelOffset()
-                    }
-                }
-                
                 Rectangle {
                     id: mixBackground
                     property double mixPos: mixBackground.width - clipRoot.mixCut * clipRoot.timeScale
@@ -1373,10 +1355,23 @@ Rectangle {
             }
 
             Item {
-                // Clipping container for clip names
                 id: nameContainer
+                readonly property real mixInset: mixContainer.width + mixBackground.border.width
+                readonly property real debugWidth: debugCidRect.visible ? debugCidRect.width : 0
+                readonly property real rowHeight: label.implicitHeight
+                readonly property bool hasProxy: (!clipRoot.isAudio && clipRoot.clipStatus === K.FileStatus.StatusProxy)
+                                                 || clipRoot.clipStatus === K.FileStatus.StatusProxyOnly
+                readonly property bool hasOffset: clipRoot.positionOffset !== 0
+                readonly property real proxyWidth: Math.max(rowHeight, Math.ceil(proxyLabel.implicitWidth) + 4)
+                readonly property real offsetWidth: Math.max(rowHeight, Math.ceil(offsetMetrics.width) + 6)
+                readonly property real preferredStatusWidth: debugWidth + (clipRoot.timeremap ? rowHeight : 0)
+                                                           + (hasProxy ? proxyWidth : 0) + (hasOffset ? offsetWidth : 0)
+                readonly property real availableWidth: Math.max(0, width - debugWidth)
+                readonly property real nameWidth: availableWidth - remapRect.width - proxyRect.width - offsetRect.width
+
                 anchors.fill: parent
-                anchors.leftMargin: clipRoot.scrollStart > 0 ? (mixContainer.width + labelRect.width > clipRoot.width ? mixContainer.width : Math.max(clipRoot.scrollStart, mixContainer.width + mixBackground.border.width)) : mixContainer.width + mixBackground.border.width
+                // Follow the viewport as a clip scrolls out, leaving room for its statuses at the tail.
+                anchors.leftMargin: Math.max(mixInset, Math.min(clipRoot.scrollStart, parent.width - Math.max(preferredStatusWidth, rowHeight)))
                 clip: true
                 states: [
                     State { when: !clipRoot.hideDecorations
@@ -1398,7 +1393,6 @@ Rectangle {
                     height: debugCid.height
                     visible: K.KdenliveSettings.uiDebugMode
                     anchors.left: parent.left
-                    anchors.leftMargin: clipRoot.timeremap ? debugCidRect.height : 0
                     Text {
                         // Clip ID text
                         id: debugCid
@@ -1415,11 +1409,11 @@ Rectangle {
                     // Clip name background
                     id: labelRect
                     color: clipRoot.selected ? (clipRoot.isMainItem ? '#FFCC0000' : '#FF800000') : '#66000000'
-                    width: label.width + (2 * itemBorder.border.width)
-                    height: label.height
-                    visible: clipRoot.width > K.UiUtils.baseSizeMedium
-                    anchors.left: debugCidRect.visible ? debugCidRect.right : parent.left
-                    anchors.leftMargin: clipRoot.timeremap ? labelRect.height : 0
+                    width: nameContainer.nameWidth >= K.UiUtils.baseSizeMedium
+                           ? Math.min(nameContainer.nameWidth, Math.ceil(label.implicitWidth) + 2 * itemBorder.border.width) : 0
+                    height: nameContainer.rowHeight
+                    visible: width > 0
+                    anchors.left: remapRect.right
                     Text {
                         // Clip name text
                         id: label
@@ -1428,6 +1422,8 @@ Rectangle {
                         font: K.UiUtils.smallestReadableFont
                         topPadding: -2
                         bottomPadding: -1
+                        elide: Text.ElideRight
+                        width: Math.max(0, labelRect.width - 2 * itemBorder.border.width)
                         anchors {
                             left: labelRect.left
                             leftMargin: itemBorder.border.width
@@ -1438,15 +1434,22 @@ Rectangle {
                     }
                 }
 
+                TextMetrics {
+                    id: offsetMetrics
+                    text: clipRoot.positionOffset.toString()
+                    font: K.UiUtils.smallestReadableFont
+                }
+
                 Rectangle {
                     // Offset info
                     id: offsetRect
-                    color: 'darkgreen'
-                    width: offsetLabel.width + radius
+                    readonly property real availableWidth: nameContainer.availableWidth - remapRect.width - proxyRect.width
+                    color: offsetArea.containsMouse ? '#30644d' : '#275240'
+                    width: nameContainer.hasOffset && availableWidth >= height ? Math.min(nameContainer.offsetWidth, availableWidth) : 0
                     height: labelRect.height
-                    radius: height/3
-                    anchors.left: proxyRect.visible ? proxyRect.right : labelRect.right
-                    visible: labelRect.visible && clipRoot.positionOffset != 0
+                    radius: 2
+                    anchors.left: proxyRect.right
+                    visible: width > 0
                     MouseArea {
                         id: offsetArea
                         hoverEnabled: true
@@ -1465,17 +1468,10 @@ Rectangle {
                             clipRoot.timeline.showToolTip()
                         }
                         Text {
-                            id: offsetLabel
-                            text: clipRoot.positionOffset
-                            font: K.UiUtils.smallestReadableFont
-                            anchors {
-                                horizontalCenter: parent.horizontalCenter
-                                topMargin: 1
-                                leftMargin: 1
-                            }
-                            color: activePalette.text
-                            style: Text.Outline
-                            styleColor: 'black'
+                            text: offsetRect.width >= nameContainer.offsetWidth ? offsetMetrics.text : "!"
+                            font: offsetMetrics.font
+                            anchors.centerIn: parent
+                            color: 'white'
                         }
                     }
                 }
@@ -1488,7 +1484,7 @@ Rectangle {
                     height: effectLabel.height
                     anchors.top: labelRect.bottom
                     anchors.left: labelRect.left
-                    visible: labelRect.visible && clipRoot.effectNames != '' && container.showDetails
+                    visible: clipRoot.width > K.UiUtils.baseSizeMedium && clipRoot.effectNames != '' && container.showDetails
                     Rectangle {
                         // effects toggle button background
                         id: effectsToggle
@@ -1536,55 +1532,40 @@ Rectangle {
                         color: activePalette.text
                         styleColor: 'black'
                     }
-               }
-               Rectangle{
-                    //proxy 
+                }
+                Rectangle {
+                    // Proxy status
                     id: proxyRect
+                    readonly property real reservedOffsetWidth: nameContainer.hasOffset ? height : 0
                     color: '#fdbc4b'
-                    width: labelRect.height
+                    width: nameContainer.hasProxy && nameContainer.availableWidth - remapRect.width >= nameContainer.proxyWidth + reservedOffsetWidth
+                           ? nameContainer.proxyWidth : 0
                     height: labelRect.height
-                    anchors.top: labelRect.top
+                    radius: 2
                     anchors.left: labelRect.right
-                    visible: !clipRoot.isAudio && clipRoot.clipStatus === K.FileStatus.StatusProxy || clipRoot.clipStatus === K.FileStatus.StatusProxyOnly
+                    visible: width > 0
                     Text {
-                        // Proxy P
                         id: proxyLabel
                         text: KI18n.i18nc("@label The first letter of Proxy, used as abbreviation", "P")
-                        font.pointSize: fontMetrics.font.pointSize +1
-                        visible: proxyRect.visible
-                        anchors {
-                            top: proxyRect.top
-                            left: proxyRect.left
-                            leftMargin: (labelRect.height-proxyLabel.width)/2
-                            topMargin: (labelRect.height-proxyLabel.height)/2
-                        }
+                        font: K.UiUtils.smallestReadableFont
+                        anchors.centerIn: parent
                         color: 'black'
-                        styleColor: 'black'
                     }
                 }
-                Rectangle{
-                    //remap
-                    id:remapRect
-                    color: '#cc0033'
-                    width: labelRect.height
+                Rectangle {
+                    // Time remapping
+                    id: remapRect
+                    color: '#a02d43'
+                    width: clipRoot.timeremap && nameContainer.availableWidth >= height ? height : 0
                     height: labelRect.height
-                    anchors.top: labelRect.top
-                    anchors.left: nameContainer.left
-                    visible: clipRoot.timeremap
+                    radius: 2
+                    anchors.left: debugCidRect.visible ? debugCidRect.right : parent.left
+                    visible: width > 0
                     Text {
-                        // Remap R
-                        id: remapLabel
                         text: "R"
-                        font.pointSize: fontMetrics.font.pointSize +1
-                        visible: remapRect.visible
-                        anchors {
-                            top: remapRect.top
-                            left: remapRect.left
-                            leftMargin: (labelRect.height-proxyLabel.width)/2
-                            topMargin: (labelRect.height-proxyLabel.height)/2
-                        }
-                        color: activePalette.text
-                        styleColor: activePalette.text
+                        font: K.UiUtils.smallestReadableFont
+                        anchors.centerIn: parent
+                        color: 'white'
                     }
                 }
             }

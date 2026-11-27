@@ -50,7 +50,7 @@ public:
     QString infoString() const;
     bool isActive() const;
     bool isEnabled() const;
-    /** @brief Show / hide up / down buttons. */
+    /** @brief Update the reorder actions for the position in the stack. */
     void adjustButtons(int ix, int max);
     /** @brief Returns this effect's monitor scene type if any is needed. */
     SceneType::MonitorSceneType needsMonitorEffectScene() const;
@@ -125,7 +125,8 @@ private:
     QDomElement m_original_effect;
     QList<QDomElement> m_subEffects;
     QLabel *m_effectInstances{nullptr};
-    QMenu *m_menu;
+    QAction *m_moveUpAction;
+    QAction *m_moveDownAction;
     bool m_isMovable;
     bool m_blockWheel;
     /** @brief The add group action. */
@@ -137,13 +138,9 @@ private:
     QPixmap m_iconPix;
     TimecodeDisplay *m_inPos;
     TimecodeDisplay *m_outPos;
-    QColor m_hoverColor;
-    QColor m_hoverColorTitle;
-    QColor m_bgColor;
-    QColor m_bgColorTitle;
-    QColor m_activeColor;
-    QColor m_activeColorTitle;
+    void refreshPalette(bool hovered);
     bool m_isActive{false};
+    bool m_isDropTarget{false};
 
 protected:
     void mouseDoubleClickEvent(QMouseEvent *event) override;

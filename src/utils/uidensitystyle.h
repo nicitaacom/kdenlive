@@ -7,6 +7,8 @@
 
 #include <QProxyStyle>
 
+class QMenu;
+
 class UiDensityStyle : public QProxyStyle
 {
 public:
@@ -26,3 +28,4 @@ private:
 };
 
 void applyUiDensity(int density);
+void addMenuRowDividers(QMenu *menu);

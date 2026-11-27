@@ -11,6 +11,7 @@ SPDX-License-Identifier: GPL-3.0-only OR LicenseRef-KDE-Accepted-GPL
 #include "bin/clipcreator.hpp"
 #include "bin/generators/generators.h"
 #include "bin/mediabrowser.h"
+#include "bin/googledrivebrowser.h"
 #include "bin/model/subtitlemodel.hpp"
 #include "bin/projectclip.h"
 #include "bin/projectfolder.h"
@@ -297,6 +298,7 @@ void MainWindow::init()
 
     // Project bin
     m_projectBinDock = addDock(i18n("Project Bin"), QStringLiteral("project_bin"), pCore->bin(), KDDockWidgets::Location_OnTop, m_timelineDock);
+    m_googleDriveDock = addDock(i18n("Google Drive"), QStringLiteral("google_drive"), new GoogleDriveBrowser(this), KDDockWidgets::Location_None, m_projectBinDock);
 
     auto dockLib = addDock(i18n("Library"), QStringLiteral("library"), pCore->library(), KDDockWidgets::Location_OnRight);
     dockLib->close();
@@ -1055,6 +1057,16 @@ void MainWindow::finishUiSetup()
 {
     m_floatingDockWindows = new FloatingDockWindows(this);
     pCore->restoreLayout();
+    KConfigGroup driveConfig(KSharedConfig::openConfig(), "Google Drive");
+    if (!driveConfig.readEntry("dockInitialized", false)) {
+        // Older saved layouts do not know this dock. Introduce it beside the
+        // Project Bin once, then leave subsequent user arrangements alone.
+        if (m_projectBinDock->isOpen() && m_googleDriveDock->parent() != m_projectBinDock->parent()) {
+            m_projectBinDock->addDockWidgetAsTab(m_googleDriveDock);
+            m_projectBinDock->setAsCurrentTab();
+        }
+        driveConfig.writeEntry("dockInitialized", true);
+    }
     Q_EMIT pCore->closeSplash();
     setAutoSaveSettings();
     applyPreviewFocusedChrome();

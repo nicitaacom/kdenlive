@@ -14,6 +14,7 @@ SPDX-License-Identifier: GPL-3.0-only OR LicenseRef-KDE-Accepted-GPL
 #include "cropcalculator.h"
 #include "doc/kdenlivedoc.h"
 #include "filewatcher.hpp"
+#include "googledrivebrowser.h"
 #include "jobs/cliploadtask.h"
 #include "kdenlive_debug.h"
 #include "kdenlivesettings.h"
@@ -252,6 +253,27 @@ bool ProjectItemModel::dropMimeData(const QMimeData *data, Qt::DropAction action
         return true;
     }
 
+    if (data->hasFormat(QStringLiteral("application/x-kdenlive-google-drive-file"))) {
+        const QJsonObject file = QJsonDocument::fromJson(data->data(QStringLiteral("application/x-kdenlive-google-drive-file"))).object();
+        const QString id = file.value(QStringLiteral("id")).toString();
+        const QString name = file.value(QStringLiteral("name")).toString();
+        if (id.isEmpty() || name.isEmpty() || !pCore->currentDoc()) {
+            return false;
+        }
+        const QUuid projectId = pCore->currentDoc()->uuid();
+        const QPersistentModelIndex destination(parent);
+        QTimer::singleShot(0, this, [this, id, name, projectId, destination]() {
+            GoogleDriveBrowser::downloadFile(id, name, this, [this, projectId, destination](const QUrl &url) {
+                if (pCore->currentDoc() && pCore->currentDoc()->uuid() == projectId) {
+                    Q_EMIT urlsDropped({url}, destination);
+                } else {
+                    pCore->displayMessage(i18n("The Drive file was downloaded, but the project changed before it could be imported."), InformationMessage);
+                }
+            });
+        });
+        return true;
+    }
+
     if (data->hasUrls()) {
         Q_EMIT urlsDropped(data->urls(), parent);
         return true;
@@ -374,7 +396,7 @@ Qt::DropActions ProjectItemModel::supportedDropActions() const
 QStringList ProjectItemModel::mimeTypes() const
 {
     QStringList types{QStringLiteral("text/producerslist"), QStringLiteral("text/uri-list"), QStringLiteral("kdenlive/clip"), QStringLiteral("kdenlive/effect"),
-                      QStringLiteral("kdenlive/tag")};
+                      QStringLiteral("kdenlive/tag"), QStringLiteral("application/x-kdenlive-google-drive-file")};
     return types;
 }
 

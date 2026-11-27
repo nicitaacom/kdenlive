@@ -1119,6 +1119,55 @@ function getTrackColor(audio, header) {
             })
         }
     }
+    DropArea { // Drop audio or video directly from the Google Drive browser
+        id: googleDriveDropArea
+        width: root.width - root.headerWidth
+        height: root.height - ruler.height
+        y: ruler.height
+        x: root.headerWidth
+        keys: ['application/x-kdenlive-google-drive-file']
+        enabled: !clipDropArea.containsDrag && !compoArea.containsDrag
+        property int dropFrame: -1
+        property int dropTrack: -1
+
+        function updateDropTarget(drag) {
+            var yOffset = root.showSubtitles ? subtitleTrack.height : 0
+            var trackIndex = Logic.getTrackIndexFromPos(drag.y + scrollView.contentY - yOffset)
+            if (trackIndex < 0 || trackIndex >= tracksRepeater.count) {
+                dropTrack = -1
+                drag.accepted = false
+                return
+            }
+            dropFrame = Math.max(0, Math.floor((drag.x + scrollView.contentX) / root.timeScale))
+            dropTrack = (tracksRepeater.itemAt(trackIndex) as Track).trackInternalId
+            root.timeline.activeTrack = dropTrack
+            root.updateTimelineMousePos(dropFrame, root.timeline.duration)
+            drag.accepted = true
+            drag.acceptProposedAction()
+        }
+
+        onEntered: drag => updateDropTarget(drag)
+        onPositionChanged: drag => updateDropTarget(drag)
+        onExited: {
+            dropFrame = -1
+            dropTrack = -1
+        }
+        onDropped: drag => {
+            if (dropTrack < 0 || dropFrame < 0) {
+                return
+            }
+            try {
+                var file = JSON.parse(drag.getDataAsString('application/x-kdenlive-google-drive-file'))
+                if (file.id && file.name && root.controller.normalEdit()) {
+                    root.timeline.dropGoogleDriveFile(file.id, file.name, dropFrame, dropTrack)
+                }
+            } catch (error) {
+                console.warn('Could not read the Google Drive file drop', error)
+            }
+            dropFrame = -1
+            dropTrack = -1
+        }
+    }
     DropArea { //Drop area for urls (direct drop from file manager)
         /** @brief local helper function to handle the insertion of multiple dragged items */
         property int fakeFrame: -1

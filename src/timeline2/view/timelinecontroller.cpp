@@ -8,6 +8,7 @@
 #include "audiomixer/mixermanager.hpp"
 #include "bin/bin.h"
 #include "bin/clipcreator.hpp"
+#include "bin/googledrivebrowser.h"
 #include "bin/model/markerlistmodel.hpp"
 #include "bin/model/markersortmodel.h"
 #include "bin/model/subtitlemodel.hpp"
@@ -5654,6 +5655,21 @@ void TimelineController::urlDropped(QStringList droppedFile, int frame, int tid)
     } else {
         addAndInsertFile(QUrl(droppedFile.first()).toLocalFile(), tid, {frame, -1}, false, true);
     }
+}
+
+void TimelineController::dropGoogleDriveFile(const QString &id, const QString &name, int frame, int tid)
+{
+    if (!pCore->currentDoc() || !m_model || !m_model->isTrack(tid) || m_model->isSubtitleTrack(tid)) {
+        return;
+    }
+    const QUuid projectId = pCore->currentDoc()->uuid();
+    GoogleDriveBrowser::downloadFile(id, name, this, [this, projectId, frame, tid](const QUrl &url) {
+        if (!pCore->currentDoc() || pCore->currentDoc()->uuid() != projectId) {
+            pCore->displayMessage(i18n("The Drive file was downloaded, but the project changed before it could be added to the timeline."), InformationMessage);
+            return;
+        }
+        urlDropped({url.toString()}, frame, tid);
+    });
 }
 
 void TimelineController::finishRecording(const QString &recordedFile)

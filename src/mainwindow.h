@@ -281,6 +281,7 @@ private:
 
     AssetPanel *m_assetPanel{nullptr};
     KDDockWidgets::QtWidgets::DockWidget *m_effectStackDock{nullptr};
+    KDDockWidgets::QtWidgets::DockWidget *m_googleDriveDock{nullptr};
 
     KDDockWidgets::QtWidgets::DockWidget *m_clipMonitorDock{nullptr};
     Monitor *m_clipMonitor{nullptr};

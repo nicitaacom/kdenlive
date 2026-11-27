@@ -10,6 +10,7 @@ set(kdenlive_SRCS
   bin/clipcreator.cpp
   bin/filewatcher.cpp
   bin/mediabrowser.cpp
+  bin/googledrivebrowser.cpp
   bin/previewpanel.cpp
   bin/generators/generators.cpp
   bin/model/markerlistmodel.cpp

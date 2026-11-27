@@ -310,7 +310,10 @@ bool LayoutManagement::slotLoadLayoutFromData(const QString &layoutData, bool on
 void LayoutManagement::applyMonitorPresentation(bool compact)
 {
     auto *monitors = pCore->monitorManager();
-    monitors->clipMonitor()->setCompactPresentation(compact);
+    // The Clip Monitor doubles as the small timeline preview in this workspace.
+    // Keep its transport strip and informational overlays out of the way; the
+    // Project Monitor retains the selected layout's normal presentation.
+    monitors->clipMonitor()->setCompactPresentation(true);
     monitors->projectMonitor()->setCompactPresentation(compact);
     QTimer::singleShot(0, monitors, [monitors]() { monitors->bindCompactTimeline(pCore->getMonitorPosition()); });
 }

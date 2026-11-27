@@ -313,9 +313,9 @@ void ProjectClip::updateAudioThumbnail(int status)
     // Generation status: 0 is in progress, 1 completed, -1 failed/canceled.
     // Keep failed jobs retryable and refresh the timeline as partial levels arrive.
     m_audioThumbCreated = status > 0;
-    if (status <= 0 || m_clipType == ClipType::Timeline) {
-        updateTimelineClips({TimelineModel::ReloadAudioThumbRole});
-    }
+    // Refresh even on quick successful jobs: they can finish before a progress
+    // callback has had a chance to invalidate the timeline waveform items.
+    updateTimelineClips({TimelineModel::ReloadAudioThumbRole});
 }
 
 bool ProjectClip::audioThumbCreated() const

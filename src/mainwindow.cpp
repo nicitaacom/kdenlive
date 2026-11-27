@@ -379,7 +379,7 @@ void MainWindow::init()
     spectrumDock->close();
 
     // Add monitors here to keep them at the right of the window
-    m_clipMonitorDock = addDock(i18n("Clip Monitor"), QStringLiteral("clipmonitor"), m_clipMonitor, KDDockWidgets::Location_OnRight, m_projectBinDock);
+    m_clipMonitorDock = addDock(i18n("Preview"), QStringLiteral("clipmonitor"), m_clipMonitor, KDDockWidgets::Location_OnRight, m_projectBinDock);
     m_projectMonitorDock =
         addDock(i18n("Project Monitor"), QStringLiteral("projectmonitor"), m_projectMonitor, KDDockWidgets::Location_OnRight, m_clipMonitorDock);
 
@@ -1770,6 +1770,14 @@ void MainWindow::setupActions()
     auto *statusAudioZoomAction = new QWidgetAction(this);
     statusAudioZoomAction->setDefaultWidget(statusAudioZoomWidget);
     m_audioThumbsMenu->addAction(statusAudioZoomAction);
+    m_audioThumbsMenu->addSeparator();
+    QAction *rebuildAudioWaveforms = m_audioThumbsMenu->addAction(QIcon::fromTheme(waveformIconName), i18n("Rebuild audio waveforms"));
+    rebuildAudioWaveforms->setToolTip(i18n("Rebuild waveform peak data for all audio clips in the project."));
+    connect(rebuildAudioWaveforms, &QAction::triggered, this, [this]() {
+        if (pCore->bin()) {
+            pCore->bin()->checkAudioThumbs(true);
+        }
+    });
 
     // Connect to update zoom level display when it changes
     connect(KdenliveSettings::self(), &KdenliveSettings::waveformScalerChanged, this, [this, statusZoomInButton, statusZoomOutButton, updateZoomButtonState]() {

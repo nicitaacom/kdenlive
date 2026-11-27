@@ -122,7 +122,7 @@ void AudioLevelsTask::run()
         // Clip was deleted
         return;
     }
-    if (binClip->audioChannels() == 0 || binClip->audioThumbCreated()) {
+    if (binClip->audioChannels() == 0 || (binClip->audioThumbCreated() && !m_isForce)) {
         // nothing to do
         return;
     }

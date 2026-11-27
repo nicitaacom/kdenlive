@@ -5709,7 +5709,7 @@ void Bin::reloadAllProducers(bool reloadThumbs)
     }
 }
 
-void Bin::checkAudioThumbs()
+void Bin::checkAudioThumbs(bool force)
 {
     if (m_itemModel->getRootFolder() == nullptr || m_itemModel->getRootFolder()->childCount() == 0 || !isEnabled()) {
         return;
@@ -5718,7 +5718,7 @@ void Bin::checkAudioThumbs()
     for (const auto &clip : std::as_const(clipList)) {
         ClipType::ProducerType type = clip->clipType();
         if (type == ClipType::AV || type == ClipType::Audio || type == ClipType::Playlist || type == ClipType::Unknown) {
-            AudioLevelsTask::start(ObjectId(KdenliveObjectType::BinClip, clip->clipId().toInt(), QUuid()), clip.get(), false);
+            AudioLevelsTask::start(ObjectId(KdenliveObjectType::BinClip, clip->clipId().toInt(), QUuid()), clip.get(), force);
         }
     }
 }

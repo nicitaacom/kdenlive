@@ -35,7 +35,9 @@ A running application keeps its loaded code; restart it to use an updated build.
 When launching a build binary, set `QML_IMPORT_PATH` to the build's `bin` directory
 and use an isolated `XDG_CACHE_HOME` to avoid mixing cached QML from older builds.
 Use a separate configuration and Xvfb for GUI checks without altering the user's
-open project or dock layout. See `dev-docs/build.md` for a portable setup.
+open project or dock layout. Also set `TMPDIR` to a dedicated test directory:
+Kdenlive puts its startup crash marker there, so sharing `/tmp` with the user's
+editor can cause a misleading recovery prompt. See `dev-docs/build.md` for a portable setup.
 Xvfb isolates the display, **not audio**. Create a dedicated PulseAudio null sink
 with `pactl load-module module-null-sink sink_name=kdenlive_codex_test`, then launch
 test applications with `PULSE_SINK=kdenlive_codex_test SDL_AUDIODRIVER=dummy`.

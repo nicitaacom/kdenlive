@@ -34,7 +34,6 @@ SPDX-License-Identifier: GPL-3.0-only OR LicenseRef-KDE-Accepted-GPL
 #include <QTimer>
 #include <QVBoxLayout>
 
-#include <KColorScheme>
 #include <KConfigGroup>
 #include <KIconEffect>
 #include <KLocalizedString>
@@ -87,8 +86,10 @@ LayoutManagement::LayoutManagement(QObject *parent)
 
     // Create separate containers for autosave label and layout switcher so we can apply different background colors
     m_autosaveContainer = new QWidget(m_container);
+    m_autosaveContainer->setBackgroundRole(QPalette::AlternateBase);
     m_autosaveContainer->setAutoFillBackground(false);
     m_switcherContainer = new QWidget(m_container);
+    m_switcherContainer->setBackgroundRole(QPalette::Button);
     m_switcherContainer->setAutoFillBackground(true);
 
     auto *autosaveLayout = new QHBoxLayout(m_autosaveContainer);
@@ -118,8 +119,8 @@ LayoutManagement::LayoutManagement(QObject *parent)
     l1->addWidget(m_switcherContainer);
     m_container->setLayout(l1);
 
-    slotUpdatePalette();
-    connect(pCore.get(), &Core::updatePalette, this, &LayoutManagement::slotUpdatePalette);
+    connect(pCore.get(), &Core::updatePalette, this, &LayoutManagement::updateAutosaveIcon);
+    connect(pCore.get(), &Core::updatePalette, m_layoutSwitcher, &LayoutSwitcher::updateAppearance);
     // TODO: Setting up right corner of the menu bar should also probably sit elsewhere. Wouldn't expect to find this in the layout management class.
     main->menuBar()->setCornerWidget(nullptr, Qt::TopRightCorner);
     m_container->hide();
@@ -408,28 +409,6 @@ void LayoutManagement::slotManageLayouts()
     dlg.exec();
     dlg.updateOrder();
     initializeLayouts();
-}
-
-void LayoutManagement::slotUpdatePalette()
-{
-    if (!m_switcherContainer || !m_autosaveContainer || !m_autosaveLabel) {
-        return;
-    }
-    MainWindow *main = pCore->window();
-    QPalette pal = m_switcherContainer->palette();
-    KColorScheme scheme(main->palette().currentColorGroup(), KColorScheme::Button);
-    QColor bg = scheme.background(KColorScheme::AlternateBackground).color();
-    pal.setColor(QPalette::Active, QPalette::Button, bg);
-    m_switcherContainer->setPalette(pal);
-
-    pal = m_autosaveContainer->palette();
-    // Create similar but more muted version of the same color
-    QColor mutedBg = bg;
-    mutedBg.setHsv(mutedBg.hue(), qMax(0, mutedBg.saturation() - 30), qMin(255, mutedBg.value() + 20));
-    pal.setColor(QPalette::Active, QPalette::Button, mutedBg);
-    m_autosaveContainer->setPalette(pal);
-
-    updateAutosaveIcon();
 }
 
 void LayoutManagement::updateAutosaveIcon()

@@ -13,6 +13,7 @@
 #include <QDebug>
 #include <QElapsedTimer>
 #include <QVector>
+#include <limits>
 
 #include <mlt++/MltFilter.h>
 #include <mlt++/MltFrame.h>
@@ -61,11 +62,11 @@ void computePeaks(const int16_t *in, int16_t *out, const size_t nChannels, const
             Q_ASSERT(start < nSamplesIn);
             Q_ASSERT(outIdx < nSamplesOut);
 
-            int16_t maxValue = std::abs(pIn[start * nChannels]);
-            for (size_t inIdx = start; inIdx < end; ++inIdx) {
-                maxValue = std::max(maxValue, static_cast<int16_t>(std::abs(pIn[inIdx * nChannels])));
+            int maxValue = std::abs(int(pIn[start * nChannels]));
+            for (size_t inIdx = start + 1; inIdx < end; ++inIdx) {
+                maxValue = std::max(maxValue, std::abs(int(pIn[inIdx * nChannels])));
             }
-            pOut[outIdx * nChannels] = maxValue;
+            pOut[outIdx * nChannels] = std::min(maxValue, int(std::numeric_limits<int16_t>::max()));
         }
     }
 }

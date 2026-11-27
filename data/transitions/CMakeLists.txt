@@ -19,6 +19,9 @@ DESTINATION ${KDE_INSTALL_DATADIR}${DATA_INSTALL_PREFIX}/transitions)
 
 add_subdirectory(frei0r)
 
+install(DIRECTORY previews/native/ DESTINATION ${KDE_INSTALL_DATADIR}${DATA_INSTALL_PREFIX}/transitions/previews/native
+        FILES_MATCHING PATTERN "*.gif")
+
 install(FILES
   parameters.txt
   DESTINATION ${KDE_INSTALL_DATADIR}${DATA_INSTALL_PREFIX}/transitions)

@@ -19,16 +19,16 @@ SPDX-License-Identifier: GPL-3.0-only OR LicenseRef-KDE-Accepted-GPL
   </property>
   <layout class="QVBoxLayout" name="verticalLayout_3">
    <property name="leftMargin">
-    <number>0</number>
+    <number>8</number>
    </property>
    <property name="topMargin">
-    <number>0</number>
+    <number>8</number>
    </property>
    <property name="rightMargin">
-    <number>0</number>
+    <number>8</number>
    </property>
    <property name="bottomMargin">
-    <number>0</number>
+    <number>8</number>
    </property>
    <item>
     <widget class="QTabWidget" name="tabWidget">
@@ -986,7 +986,7 @@ SPDX-License-Identifier: GPL-3.0-only OR LicenseRef-KDE-Accepted-GPL
            <bool>false</bool>
           </property>
           <property name="allColumnsShowFocus">
-           <bool>true</bool>
+           <bool>false</bool>
           </property>
           <property name="headerHidden">
            <bool>true</bool>
@@ -1083,7 +1083,7 @@ SPDX-License-Identifier: GPL-3.0-only OR LicenseRef-KDE-Accepted-GPL
           <bool>false</bool>
          </property>
          <property name="allColumnsShowFocus">
-          <bool>true</bool>
+          <bool>false</bool>
          </property>
          <property name="columnCount">
           <number>0</number>

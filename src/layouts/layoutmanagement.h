@@ -50,7 +50,6 @@ private Q_SLOTS:
     /** @brief Show the autosave indicator for 2 seconds. */
     void startAutoSave();
     /** @brief Update Layout Switcher container palette on palette/theme change. */
-    void slotUpdatePalette();
 
 private:
     /** @brief Populates the "load layout" menu. */

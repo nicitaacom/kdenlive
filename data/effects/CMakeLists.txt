@@ -11,6 +11,8 @@ audiospectrum.xml
 audio_visualizer.xml
 audiowave.xml
 audiowaveform.xml
+blur_area.xml
+blur_moving_object.xml
 boxblur.xml
 box_blur.xml
 brightness.xml

@@ -6,6 +6,9 @@ SPDX-License-Identifier: GPL-3.0-only OR LicenseRef-KDE-Accepted-GPL
 */
 
 #include "layouts/layoutswitcher.h"
+#include "utils/colorcontrast.h"
+#include <KColorUtils>
+#include <QApplication>
 #include <QObject>
 #include <QPushButton>
 
@@ -14,11 +17,29 @@ LayoutSwitcher::LayoutSwitcher(QWidget *parent)
     , m_buttonGroup(new QButtonGroup(this))
     , m_layout(new QHBoxLayout)
 {
-    m_layout->setSpacing(0);
+    m_layout->setSpacing(2);
     m_layout->setContentsMargins(0, 0, 0, 0);
     setLayout(m_layout);
+    updateAppearance();
     m_buttonGroup->setExclusive(true);
     connect(m_buttonGroup, QOverload<QAbstractButton *>::of(&QButtonGroup::buttonClicked), this, &LayoutSwitcher::buttonClicked);
+}
+
+void LayoutSwitcher::updateAppearance()
+{
+    const QPalette palette = qApp->palette();
+    const QColor base = palette.button().color();
+    const QColor foreground = palette.buttonText().color();
+    const QColor accent = palette.highlight().color();
+    const QColor hover = KColorUtils::mix(base, foreground, 0.08);
+    const QColor checked = KColorUtils::mix(base, accent, 0.16);
+    const QColor border = KColorUtils::mix(base, foreground, 0.2);
+    setStyleSheet(QStringLiteral(
+        "QPushButton { background: transparent; color: %1; border: 1px solid transparent; border-radius: 4px; padding: 1px 6px; }"
+        "QPushButton:hover { background: %2; border-color: %3; }"
+        "QPushButton:checked { background: %4; color: %5; border-color: %6; }"
+        "QPushButton:focus { border-color: %6; }")
+                      .arg(foreground.name(), hover.name(), border.name(), checked.name(), ColorContrast::readableTextColor(checked, foreground).name(), accent.name()));
 }
 
 void LayoutSwitcher::buttonClicked(QAbstractButton *button)
@@ -48,8 +69,7 @@ void LayoutSwitcher::setLayouts(const QList<QPair<QString, QString>> &layouts, c
         btn->setProperty("layoutid", internalId);
         btn->setCheckable(true);
         btn->setFlat(true);
-        btn->setFocusPolicy(Qt::NoFocus);
-        btn->setStyleSheet(QStringLiteral("QPushButton { padding: 1px 6px; margin: 0; }"));
+        btn->setFocusPolicy(Qt::TabFocus);
         btn->setSizePolicy(QSizePolicy::Maximum, QSizePolicy::Fixed);
         m_buttonGroup->addButton(btn);
         m_layout->addWidget(btn);

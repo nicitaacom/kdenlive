@@ -4,7 +4,25 @@
 */
 
 #include "styledspinbox.hpp"
+
+#include "colorcontrast.h"
+#include <QApplication>
 #include <QPalette>
+
+namespace {
+void applyValuePalette(QWidget *widget, bool neutral)
+{
+    const QPalette palette = widget->parentWidget() ? widget->parentWidget()->palette() : QApplication::palette(widget);
+    QPalette adjustment = palette;
+    if (widget->isEnabled() && !neutral) {
+        for (const auto group : {QPalette::Active, QPalette::Inactive}) {
+            adjustment.setColor(group, QPalette::Text,
+                                ColorContrast::readableTextColor(palette.color(group, QPalette::Base), palette.color(group, QPalette::Highlight)));
+        }
+    }
+    widget->setPalette(adjustment);
+}
+}
 
 StyledDoubleSpinBox::StyledDoubleSpinBox(double neutral, QWidget *parent)
     : QDoubleSpinBox(parent)
@@ -21,23 +39,13 @@ void StyledDoubleSpinBox::setNeutralPosition(double neutral)
 
 void StyledDoubleSpinBox::updateStyle(double value)
 {
-    bool isNeutral = qFuzzyCompare(value, m_neutral);
-    QColor textColor = isNeutral ? parentWidget()->palette().color(QPalette::Text) : palette().highlight().color();
-    QPalette pal = this->palette();
-    if (pal.color(QPalette::Text) != textColor) {
-        pal.setColor(QPalette::Text, textColor);
-        setPalette(pal);
-    }
+    applyValuePalette(this, qFuzzyCompare(value, m_neutral));
 }
 
 bool StyledDoubleSpinBox::event(QEvent *event)
 {
     if (event->type() == QEvent::EnabledChange || event->type() == QEvent::PaletteChange) {
-        if (!isEnabled()) {
-            setPalette(parentWidget()->palette()); // reset to default for disabled
-        } else {
-            updateStyle(value());
-        }
+        updateStyle(value());
     }
     return QDoubleSpinBox::event(event);
 }
@@ -57,23 +65,13 @@ void StyledSpinBox::setNeutralPosition(int neutral)
 
 void StyledSpinBox::updateStyle(int value)
 {
-    bool isNeutral = value == m_neutral;
-    QColor textColor = isNeutral ? parentWidget()->palette().color(QPalette::Text) : palette().highlight().color();
-    QPalette pal = this->palette();
-    if (pal.color(QPalette::Text) != textColor) {
-        pal.setColor(QPalette::Text, textColor);
-        setPalette(pal);
-    }
+    applyValuePalette(this, value == m_neutral);
 }
 
 bool StyledSpinBox::event(QEvent *event)
 {
     if (event->type() == QEvent::EnabledChange || event->type() == QEvent::PaletteChange) {
-        if (!isEnabled()) {
-            setPalette(parentWidget()->palette()); // reset to default for disabled
-        } else {
-            updateStyle(value());
-        }
+        updateStyle(value());
     }
     return QSpinBox::event(event);
 }

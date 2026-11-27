@@ -28,22 +28,21 @@ class Menu;
 class QDomElement;
 class QKeyEvent;
 
-// RenderViewDelegate is used to draw the progress bars.
+// RenderViewDelegate paints the job and stored playlist rows.
 class RenderViewDelegate : public QStyledItemDelegate
 {
     Q_OBJECT
 public:
-    explicit RenderViewDelegate(QWidget *parent, bool secondaryLineIspath = false);
+    explicit RenderViewDelegate(QWidget *parent, bool scriptList = false);
 
 protected:
     void paint(QPainter *painter, const QStyleOptionViewItem &option, const QModelIndex &index) const override;
+    QSize sizeHint(const QStyleOptionViewItem &option, const QModelIndex &index) const override;
     bool editorEvent(QEvent *event, QAbstractItemModel *model, const QStyleOptionViewItem &option, const QModelIndex &index) override;
     bool helpEvent(QHelpEvent *event, QAbstractItemView *view, const QStyleOptionViewItem &option, const QModelIndex &index) override;
 
 private:
-    mutable QRect m_logRect;
-    mutable QRect m_playlistRect;
-    bool m_adjustSecondaryPath;
+    bool m_scriptList;
 Q_SIGNALS:
     bool hoverLink(bool hover);
 };

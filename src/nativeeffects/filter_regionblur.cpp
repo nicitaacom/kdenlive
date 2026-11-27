@@ -31,11 +31,28 @@ int getImage(mlt_frame frame, uint8_t **image, mlt_image_format *format, int *wi
     mlt_service_lock(MLT_FILTER_SERVICE(filter));
     mlt_properties properties = MLT_FILTER_PROPERTIES(filter);
     const char *service = mlt_properties_get(properties, "region_filter");
+    // The two user-facing privacy effects share this region compositor. Keep
+    // their selectable kernels here so they remain a single editable effect
+    // (and therefore serialize, undo and render as one MLT filter).
+    const bool customMode = mlt_properties_get(properties, "region_mode") != nullptr;
+    const int mode = customMode ? mlt_properties_get_int(properties, "region_mode") : -1;
+    if (mode == 0) {
+        service = "avfilter.gblur";
+    } else if (mode == 1) {
+        service = "avfilter.pixelize";
+    }
     auto child = static_cast<mlt_filter>(mlt_properties_get_data(properties, "_region_child", nullptr));
+    const char *cachedService = mlt_properties_get(properties, "_region_child_service");
+    if (child && (!service || !cachedService || std::strcmp(cachedService, service) != 0)) {
+        // Replacing the owned data runs its registered close destructor.
+        mlt_properties_set_data(properties, "_region_child", nullptr, 0, nullptr, nullptr);
+        child = nullptr;
+    }
     if (!child && service && std::strcmp(service, "kdenlive_region_blur") != 0) {
         child = mlt_factory_filter(mlt_service_profile(MLT_FILTER_SERVICE(filter)), service, nullptr);
         if (child) {
             mlt_properties_set_data(properties, "_region_child", child, 0, reinterpret_cast<mlt_destructor>(mlt_filter_close), nullptr);
+            mlt_properties_set(properties, "_region_child_service", service);
         }
     }
     if (!child) {
@@ -50,6 +67,18 @@ int getImage(mlt_frame frame, uint8_t **image, mlt_image_format *format, int *wi
         if (name && name[0] != '_' && std::strncmp(name, "region_", 7) != 0 && std::strcmp(name, "mlt_service") != 0) {
             mlt_properties_pass_property(childProperties, properties, name);
         }
+    }
+    const int strength = std::clamp(mlt_properties_anim_get_int(properties, "region_strength",
+                                    mlt_filter_get_position(filter, frame) + mlt_filter_get_in(filter),
+                                    mlt_filter_get_length2(filter, frame) + mlt_filter_get_in(filter)), 1, 200);
+    if (mode == 0) {
+        mlt_properties_set_int(childProperties, "av.sigma", strength);
+        mlt_properties_set_int(childProperties, "av.sigmaV", strength);
+    } else if (mode == 1) {
+        mlt_properties_set_int(childProperties, "av.width", strength);
+        mlt_properties_set_int(childProperties, "av.height", strength);
+        mlt_properties_set(childProperties, "av.mode", "avg");
+        mlt_properties_set_int(childProperties, "av.planes", 7);
     }
     // An untouched radius of 1 is one pixel, which reads as "no blur".
     // Keyframed values contain '=' and are left alone.

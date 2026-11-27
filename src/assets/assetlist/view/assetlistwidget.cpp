@@ -363,6 +363,7 @@ AssetListWidget::AssetListWidget(bool isEffect, QAction *includeList, QAction *t
 
     // Search line
     m_searchLine = new QLineEdit(this);
+    m_searchLine->setTextMargins(3, 0, 3, 0);
     m_searchLine->setSizePolicy(QSizePolicy::MinimumExpanding, QSizePolicy::Preferred);
     m_searchLine->setClearButtonEnabled(true);
     m_searchLine->setPlaceholderText(i18n("Search…"));
@@ -445,9 +446,6 @@ AssetListWidget::AssetListWidget(bool isEffect, QAction *includeList, QAction *t
     QFont tryDifferentFont(QStringLiteral("Arial"));
     tryDifferentFont.setPixelSize(11);
     tryDifferent->setFont(tryDifferentFont);
-    QPalette emptyPalette = tryDifferent->palette();
-    emptyPalette.setColor(QPalette::WindowText, tryDifferent->palette().color(QPalette::Disabled, QPalette::WindowText));
-    tryDifferent->setPalette(emptyPalette);
     emptyLayout->addWidget(tryDifferent);
     emptyLayout->addStretch(1);
     m_effectsView->addWidget(m_emptyResults);

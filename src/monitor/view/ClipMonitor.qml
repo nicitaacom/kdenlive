@@ -241,14 +241,15 @@ Item {
                     top: parent.top
                     horizontalCenter: parent.horizontalCenter
                 }
-                color: clipNameLabel.hovered || contextMenu.visible ? "#CC222277" : "#88222277"
-                border.color: clipNameLabel.hovered ? "#000000" : "transparent"
+                color: clipNameLabel.hovered || contextMenu.visible ? activePalette.button : activePalette.window
+                border.color: clipNameLabel.hovered || contextMenu.visible ? activePalette.highlight : activePalette.mid
                 border.width: 1
                 radius: 2
                 visible: !root.compactPresentation && root.controller.clipName != ""
                 ToolButton {
                     id: clipNameLabel
                     hoverEnabled: true
+                    palette.buttonText: activePalette.buttonText
                     icon.name: root.controller.lastClips.length > 1 ? "arrow-down" : ""
                     text: root.controller.clipName
                     enabled: labelContainer.opacity > 0.5

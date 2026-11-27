@@ -382,21 +382,6 @@ Rectangle {
         return Logic.getTrackIdFromPos(posInWidget.y - ruler.height + scrollView.contentY - subtitleTrack.height)
     }
 
-function getTrackColor(audio, header) {
-    var isDarkTheme = activePalette.window.hslLightness < activePalette.windowText.hslLightness
-    var lighterColor = activePalette.base.hslLightness > activePalette.alternateBase.hslLightness ? activePalette.base : activePalette.alternateBase;
-    var darkerColor = activePalette.base.hslLightness > activePalette.alternateBase.hslLightness ? activePalette.alternateBase : activePalette.base;
-
-    if (isDarkTheme) {
-        // For dark themes, choose the lighter color
-        return header ? Qt.darker(lighterColor, 1.05) : lighterColor;
-    } else {
-        // For light themes, choose the darker color
-        return header ? Qt.darker(darkerColor, 1.05) : darkerColor;
-    }
-
-}
-
     function centerViewOnCursor() {
         scrollView.contentX = Math.max(0, root.consumerPosition * root.timeScale - (scrollView.width / 2))
     }
@@ -543,8 +528,11 @@ function getTrackColor(audio, header) {
     readonly property int collapsedHeight: Math.max(28, K.UiUtils.baseSizeMedium * 1.8)
     readonly property int minHeaderWidth: 7 * collapsedHeight
     readonly property bool autoTrackHeight: root.timeline.autotrackHeight
-    readonly property color selectedTrackColor: Qt.rgba(activePalette.highlight.r, activePalette.highlight.g, activePalette.highlight.b, 0.2)
-    readonly property color frameColor: Qt.rgba(activePalette.shadow.r, activePalette.shadow.g, activePalette.shadow.b, 0.5)
+    readonly property color rulerColor: activePalette.button
+    readonly property color trackHeaderColor: activePalette.window
+    readonly property color trackLaneColor: activePalette.base
+    readonly property color selectedTrackColor: Qt.rgba(activePalette.highlight.r, activePalette.highlight.g, activePalette.highlight.b, 0.12)
+    readonly property color frameColor: Qt.rgba(activePalette.windowText.r, activePalette.windowText.g, activePalette.windowText.b, 0.16)
     property int headerWidth: Math.max(minHeaderWidth, root.timeline.headerWidth())
     property bool blockAutoScroll: false
     property int duration: root.timeline.duration
@@ -1225,10 +1213,10 @@ function getTrackColor(audio, header) {
             id: headerContainer
             width: root.headerWidth
             z: 1
-            Item {
-                // Padding between toolbar and track headers.
+            Rectangle {
                 width: parent.width
                 height: ruler.height
+                color: root.rulerColor
                 ToolButton {
                     text: metrics.elidedText
                     font: K.UiUtils.smallestReadableFont
@@ -1275,6 +1263,13 @@ function getTrackColor(audio, header) {
                         }
                     }
                 }
+                Rectangle {
+                    anchors.left: parent.left
+                    anchors.right: parent.right
+                    anchors.bottom: parent.bottom
+                    height: 1
+                    color: root.frameColor
+                }
             }
             Flickable {
                 // Non-slider scroll area for the track headers.
@@ -1306,9 +1301,8 @@ function getTrackColor(audio, header) {
                     collapsedHeight: root.collapsedHeight
                     collapsed: subtitleTrack.height === subtitleTrackHeader.collapsedHeight
                     frameColor: root.frameColor
-                    trackColor: root.getTrackColor(false, false)
                     selectedTrackColor: root.selectedTrackColor
-                    trackHeaderColor: root.getTrackColor(false, true)
+                    trackHeaderColor: root.trackHeaderColor
                     trackTagWidth: root.trackTagWidth
                     isSubtitleTrackVisible: subtitleTrack.visible
 
@@ -1356,8 +1350,9 @@ function getTrackColor(audio, header) {
                             collapsedHeight: root.collapsedHeight
                             trackTagWidth: root.trackTagWidth
 
-                            border.color: root.frameColor
-                            color: root.getTrackColor(isAudio, true)
+                            dividerColor: root.frameColor
+                            color: showAudioRecord ? Qt.tint(root.trackHeaderColor, Qt.rgba(1, 0, 0, 0.16))
+                                                   : current ? Qt.tint(root.trackHeaderColor, root.selectedTrackColor) : root.trackHeaderColor
 
                             onHeightChanged: {
                                 collapsed = height <= root.collapsedHeight
@@ -1396,7 +1391,7 @@ function getTrackColor(audio, header) {
                         height: trackHeaders.height + subtitleTrackHeader.height
                         width: parent.width
                         x: root.headerWidth - width
-                        color: 'red'
+                        color: activePalette.highlight
                         opacity: 0
                         Drag.active: headerMouseArea.drag.active
                         Drag.proposedAction: Qt.MoveAction
@@ -1900,13 +1895,18 @@ function getTrackColor(audio, header) {
             }
 
             Item {
+                Rectangle {
+                    width: rulercontainer.width
+                    height: rulercontainer.height
+                    color: root.rulerColor
+                }
                 // Guide zone delimiter
                 Rectangle {
                     width: rulercontainer.width
                     height: 1
                     anchors.top: parent.top
                     anchors.topMargin: ruler.guideLabelHeight
-                    color: activePalette.dark
+                    color: root.frameColor
                     visible: ruler.guideLabelHeight > 0
                 }
 
@@ -1916,13 +1916,7 @@ function getTrackColor(audio, header) {
                     height: 1
                     anchors.top: parent.top
                     anchors.topMargin: ruler.height - ruler.zoneHeight
-                    color: activePalette.dark
-                    Rectangle {
-                        width: rulercontainer.width
-                        height: 1
-                        anchors.top: parent.bottom
-                        color: activePalette.light
-                    }
+                    color: root.frameColor
                 }
                 Flickable {
                     // Non-slider scroll area for the Ruler.
@@ -1981,6 +1975,12 @@ function getTrackColor(audio, header) {
                         }
                     }
                 }
+                Rectangle {
+                    width: rulercontainer.width
+                    height: 1
+                    anchors.bottom: rulercontainer.bottom
+                    color: root.frameColor
+                }
                 MouseArea {
                     anchors.top: parent.top
                     height: rulercontainer.height
@@ -2005,11 +2005,17 @@ function getTrackColor(audio, header) {
                             Rectangle {
                                 required property int index
                                 width: scrollView.width
-                                border.width: 1
-                                border.color: root.frameColor
                                 height: subtitleTrack.height / (root.maxSubLayer + 1)
+                                visible: height > 0
                                 color: (root.controller && root.controller.isSubtitleTrack(root.timeline.activeTrack) && (root.timeline.activeSubLayer == index))
-                                       ? Qt.tint(root.getTrackColor(false, false), root.selectedTrackColor) : root.getTrackColor(false, false)
+                                       ? Qt.tint(root.trackLaneColor, root.selectedTrackColor) : root.trackLaneColor
+                                Rectangle {
+                                    anchors.left: parent.left
+                                    anchors.right: parent.right
+                                    anchors.bottom: parent.bottom
+                                    height: 1
+                                    color: root.frameColor
+                                }
                             }
                         }
                     }
@@ -2022,10 +2028,15 @@ function getTrackColor(audio, header) {
                             delegate: Rectangle {
                                 required property var model
                                 width: scrollView.width
-                                border.width: 1
-                                border.color: root.frameColor
                                 height: model.trackHeight
-                                color: (model.item === root.timeline.activeTrack) ? Qt.tint(root.getTrackColor(model.audio, false), root.selectedTrackColor) : root.getTrackColor(model.audio, false)
+                                color: model.item === root.timeline.activeTrack ? Qt.tint(root.trackLaneColor, root.selectedTrackColor) : root.trackLaneColor
+                                Rectangle {
+                                    anchors.left: parent.left
+                                    anchors.right: parent.right
+                                    anchors.bottom: parent.bottom
+                                    height: 1
+                                    color: root.frameColor
+                                }
                             }
                         }
                     }
@@ -2632,6 +2643,8 @@ function getTrackColor(audio, header) {
             height: model.trackHeight
             isDisabled: model.disabled
             isAudio: model.audio
+            volume: model.trackVolume
+            audioWaveformFilters: model.audioWaveformFilters
             isLocked: model.locked
             trackThumbsFormat: model.thumbsFormat
             trackInternalId: model.item

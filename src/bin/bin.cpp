@@ -1501,10 +1501,7 @@ Bin::Bin(std::shared_ptr<ProjectItemModel> model, QWidget *parent, bool isMainBi
     visualizerResult->setIconSize(QSize(24, 24));
     visualizerResult->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
     visualizerResult->setToolTip(i18n("Select an audio clip on the timeline to create a visualization, or select a visualizer layer to edit it."));
-    visualizerResult->setStyleSheet(QStringLiteral(
-        "QPushButton#audioVisualizerSearchResult { margin: 8px; padding: 12px; text-align: left; "
-        "background: #171e29; color: #eaf0f7; border: 1px solid #344050; border-radius: 8px; }"
-        "QPushButton#audioVisualizerSearchResult:hover, QPushButton#audioVisualizerSearchResult:focus { border-color: #67edcf; }"));
+    visualizerResult->setMinimumHeight(48);
     m_layout->addWidget(visualizerResult);
     visualizerResult->hide();
     connect(visualizerResult, &QPushButton::clicked, this, [] {
@@ -1869,6 +1866,17 @@ Bin::~Bin()
 
 void Bin::slotUpdatePalette()
 {
+    const QPalette applicationPalette = qApp->palette();
+    setPalette(applicationPalette);
+    m_toolbar->setPalette(applicationPalette);
+    if (m_itemView) {
+        m_searchLine->setPalette(applicationPalette);
+        m_itemView->setPalette(applicationPalette);
+        m_itemView->viewport()->setPalette(applicationPalette);
+        if (auto *tree = qobject_cast<QTreeView *>(m_itemView)) {
+            tree->header()->setPalette(applicationPalette);
+        }
+    }
     if (m_isMainBin) {
         // Refresh icons
         qreal dpr = this->devicePixelRatioF();
@@ -1909,10 +1917,10 @@ void Bin::slotUpdatePalette()
         m_audioUsedIcon = m_audioIcon;
         m_audioSelectedIcon = m_audioIcon;
         m_videoSelectedIcon = m_videoIcon;
-        const QColor selectionTextColor = binSelectionForeground(qApp->palette());
+        const QColor selectionTextColor = binSelectionForeground(applicationPalette);
         KIconEffect::toMonochrome(m_audioSelectedIcon, selectionTextColor, selectionTextColor, 1);
         KIconEffect::toMonochrome(m_videoSelectedIcon, selectionTextColor, selectionTextColor, 1);
-        QColor highlightColor = qApp->palette().highlight().color();
+        const QColor highlightColor = applicationPalette.highlight().color();
         KIconEffect::toMonochrome(m_audioUsedIcon, highlightColor, highlightColor, 1);
         m_videoUsedIcon = m_videoIcon;
         KIconEffect::toMonochrome(m_videoUsedIcon, highlightColor, highlightColor, 1);

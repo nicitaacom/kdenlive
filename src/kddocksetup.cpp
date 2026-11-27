@@ -5,11 +5,18 @@ SPDX-License-Identifier: GPL-3.0-only OR LicenseRef-KDE-Accepted-GPL
 */
 
 #include "kddocksetup.h"
+#include "bin/projectitemmodel.h"
 #include "core.h"
 #include "kdenlivesettings.h"
+#include "mainwindow.h"
+#include "monitor/monitor.h"
+#include "monitor/monitorproxy.h"
 #include "utils/colorcontrast.h"
+#include "utils/uidensitystyle.h"
 
 #include <KAcceleratorManager>
+#include <KColorUtils>
+#include <KLocalizedString>
 
 #include <kddockwidgets/core/DockRegistry.h>
 #include <kddockwidgets/core/FloatingWindow.h>
@@ -21,9 +28,12 @@ SPDX-License-Identifier: GPL-3.0-only OR LicenseRef-KDE-Accepted-GPL
 #include <QActionEvent>
 #include <QApplication>
 #include <QCoreApplication>
-#include <QHoverEvent>
+#include <QCursor>
+#include <QDragEnterEvent>
+#include <QDropEvent>
+#include <QFontDatabase>
 #include <QMouseEvent>
-#include <QToolButton>
+#include <QMimeData>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
@@ -40,115 +50,6 @@ SPDX-License-Identifier: GPL-3.0-only OR LicenseRef-KDE-Accepted-GPL
 
 #include <utility>
 
-namespace {
-class MenuHoverIndicator : public QWidget
-{
-public:
-    explicit MenuHoverIndicator(QMenuBar *bar)
-        : QWidget(bar)
-        , m_bar(bar)
-        , m_overflow(bar->findChild<QToolButton *>(QStringLiteral("qt_menubar_ext_button"), Qt::FindDirectChildrenOnly))
-    {
-        setAttribute(Qt::WA_TransparentForMouseEvents);
-        setGeometry(m_bar->rect());
-        m_bar->setAttribute(Qt::WA_Hover);
-        m_bar->setMouseTracking(true);
-        m_bar->installEventFilter(this);
-        if (m_overflow) {
-            m_overflow->installEventFilter(this);
-        }
-        show();
-    }
-
-protected:
-    bool eventFilter(QObject *watched, QEvent *event) override
-    {
-        if (watched == m_bar) {
-            switch (event->type()) {
-            case QEvent::HoverEnter:
-            case QEvent::HoverMove:
-                updateHover(static_cast<QHoverEvent *>(event)->position().toPoint());
-                break;
-            case QEvent::MouseMove:
-                updateHover(static_cast<QMouseEvent *>(event)->position().toPoint());
-                break;
-            case QEvent::HoverLeave:
-            case QEvent::Leave:
-            case QEvent::Hide:
-            case QEvent::ActionChanged:
-            case QEvent::ActionRemoved:
-            case QEvent::ActionAdded:
-                clearHover();
-                break;
-            case QEvent::Resize:
-                setGeometry(m_bar->rect());
-                clearHover();
-                break;
-            case QEvent::StyleChange:
-                clearHover();
-                // QMenuBar applies the style's tracking preference in its own changeEvent.
-                QTimer::singleShot(0, this, [this]() { m_bar->setMouseTracking(true); });
-                break;
-            default:
-                break;
-            }
-        } else if (event->type() == QEvent::Enter && watched == m_overflow) {
-            clearHover();
-        }
-        return QWidget::eventFilter(watched, event);
-    }
-
-    void paintEvent(QPaintEvent *) override
-    {
-        if (m_hoverRect.isEmpty()) {
-            return;
-        }
-        QPainter painter(this);
-        QColor color = palette().highlight().color();
-        painter.fillRect(m_hoverRect.left(), m_hoverRect.bottom() - 1, m_hoverRect.width(), 2, color);
-        color.setAlpha(42);
-        painter.fillRect(m_hoverRect.adjusted(0, 0, 0, -2), color);
-    }
-
-private:
-    void clearHover()
-    {
-        m_hovered.clear();
-        const QRect oldRect = std::exchange(m_hoverRect, QRect());
-        if (!oldRect.isEmpty()) {
-            update(oldRect);
-        }
-    }
-
-    void updateHover(const QPoint &position)
-    {
-        if (m_overflow && m_overflow->isVisible() && m_overflow->geometry().contains(position)) {
-            clearHover();
-            return;
-        }
-        QAction *action = m_bar->actionAt(position);
-        if (action == m_hovered) {
-            return;
-        }
-        if (!action || !action->isEnabled()) {
-            clearHover();
-            return;
-        }
-        // The indicator stays mapped. Showing or hiding a child under the
-        // pointer makes KDE recompute accelerators for the window.
-        m_hovered = action;
-        const QRect oldRect = m_hoverRect;
-        m_hoverRect = m_bar->actionGeometry(action).adjusted(1, 0, -1, 0);
-        update(QRegion(oldRect) | m_hoverRect);
-    }
-
-    QMenuBar *const m_bar;
-    QPointer<QToolButton> m_overflow;
-    QPointer<QAction> m_hovered;
-    QRect m_hoverRect;
-};
-}
-
 DockMenuBar::DockMenuBar(QMenuBar *source, QWidget *dockWindow, QWidget *window)
     : QObject(window)
     , m_source(source)
@@ -156,7 +57,7 @@ DockMenuBar::DockMenuBar(QMenuBar *source, QWidget *dockWindow, QWidget *window)
     , m_window(window)
 {
     source->setNativeMenuBar(false);
-    new MenuHoverIndicator(source);
+    styleEditorMenuBar(source);
     qApp->installEventFilter(this);
     updateDock();
 }
@@ -198,7 +99,7 @@ void DockMenuBar::updateDock()
         m_bar->setNativeMenuBar(false);
         // The source already supplies the mnemonics for these same actions.
         KAcceleratorManager::setNoAccel(m_bar);
-        new MenuHoverIndicator(m_bar);
+        styleEditorMenuBar(m_bar);
         // The dock width determines which menus fit; QMenuBar provides overflow.
         m_bar->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Fixed);
         m_bar->addActions(m_source->actions());
@@ -505,7 +406,9 @@ public:
         setDocumentMode(true);
         setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
         setExpanding(false);
-        setStyleSheet(QStringLiteral("QTabBar::tab { border: none; padding: 4px 12px; margin: 2px 1px; }"));
+        setMouseTracking(true);
+        setAcceptDrops(true);
+        setStyleSheet(QStringLiteral("QTabBar::tab { border: none; padding: 4px 8px; margin: 2px 1px; }"));
         parentWidget->setProperty("_breeze_force_frame", false);
         setContextMenuPolicy(Qt::CustomContextMenu);
         // The constructor of KDDockWidgets::QtWidgets::TabBar makes a QProxyStyle
@@ -516,18 +419,112 @@ public:
         }
         setPalette(qApp->palette());
 
-        connect(this, &QWidget::customContextMenuRequested, []() { Q_EMIT pCore.get()->switchTitleBars(); });
+        connect(this, &QWidget::customContextMenuRequested, this, [this](const QPoint &position) {
+            auto *group = qobject_cast<KDDockWidgets::QtWidgets::Group *>(this->parentWidget());
+            QWidget *ancestor = this->parentWidget();
+            while (!group && ancestor) {
+                ancestor = ancestor->parentWidget();
+                group = qobject_cast<KDDockWidgets::QtWidgets::Group *>(ancestor);
+            }
+            if (!group) {
+                return;
+            }
+
+            QMenu menu(this);
+            menu.setTitle(i18n("Add Tab"));
+            const auto currentDocks = group->group()->dockWidgets();
+            const auto dockWidgets = pCore->window()->findChildren<KDDockWidgets::QtWidgets::DockWidget *>();
+            for (auto *dock : dockWidgets) {
+                if (currentDocks.contains(dock->asDockWidgetController())) {
+                    continue;
+                }
+                QAction *action = menu.addAction(dock->title());
+                connect(action, &QAction::triggered, this, [group, dock]() {
+                    const auto currentDocks = group->group()->dockWidgets();
+                    if (!currentDocks.isEmpty()) {
+                        dock->asDockWidgetController()->addDockWidgetAsTab(currentDocks.first());
+                    }
+                });
+            }
+            if (!menu.isEmpty()) {
+                menu.exec(mapToGlobal(position));
+            }
+        });
         connect(this, &KDDockWidgets::QtWidgets::TabBar::countChanged, [&]() {
             if (!KdenliveSettings::showtitlebars()) {
                 pCore->startHideBarsTimer();
             }
         });
+        connect(this, &KDDockWidgets::QtWidgets::TabBar::countChanged, this, &KdenliveDockTabBar::connectPreviewTimecode, Qt::QueuedConnection);
     }
 
 protected:
+    bool isDriveDropOnBin(const QMimeData *data, const QPoint &position) const
+    {
+        const auto *dock = tabBar()->dockWidgetAt(position);
+        return dock && dock->uniqueName() == QLatin1String("project_bin") &&
+               data->hasFormat(QStringLiteral("application/x-kdenlive-google-drive-file"));
+    }
+
+    void dragEnterEvent(QDragEnterEvent *event) override
+    {
+        if (event->mimeData()->hasFormat(QStringLiteral("application/x-kdenlive-google-drive-file"))) {
+            event->acceptProposedAction();
+            return;
+        }
+        KDDockWidgets::QtWidgets::TabBar::dragEnterEvent(event);
+    }
+
+    void dragMoveEvent(QDragMoveEvent *event) override
+    {
+        if (isDriveDropOnBin(event->mimeData(), event->position().toPoint())) {
+            event->acceptProposedAction();
+            return;
+        }
+        KDDockWidgets::QtWidgets::TabBar::dragMoveEvent(event);
+    }
+
+    void dropEvent(QDropEvent *event) override
+    {
+        if (isDriveDropOnBin(event->mimeData(), event->position().toPoint()) && pCore->projectItemModel()) {
+            if (pCore->projectItemModel()->dropMimeData(event->mimeData(), Qt::CopyAction, -1, -1, QModelIndex())) {
+                event->acceptProposedAction();
+            }
+            return;
+        }
+        KDDockWidgets::QtWidgets::TabBar::dropEvent(event);
+    }
+
+    QSize tabSizeHint(int index) const override
+    {
+        QSize size = KDDockWidgets::QtWidgets::TabBar::tabSizeHint(index);
+        size.rwidth() += 22;
+        if (isPreviewTab(index)) {
+            size.rwidth() += previewTimecodeWidth() + 8;
+        }
+        return size;
+    }
+
+    QRect closeRect(int index) const
+    {
+        const QRect tab = tabRect(index);
+        return QRect(tab.right() - 19, tab.center().y() - 8, 16, 16);
+    }
+
     void mousePressEvent(QMouseEvent *event) override
     {
         m_doubleClickedDock.clear();
+        const int index = tabAt(event->position().toPoint());
+        if (event->button() == Qt::LeftButton && index >= 0 && closeRect(index).contains(event->position().toPoint())) {
+            m_closeClickedDock = tabBar()->dockWidgetAt(index);
+            event->accept();
+            return;
+        }
+        if (event->button() == Qt::MiddleButton) {
+            m_middleClickedDock = tabBar()->dockWidgetAt(event->position().toPoint());
+            event->accept();
+            return;
+        }
         KDDockWidgets::QtWidgets::TabBar::mousePressEvent(event);
     }
 
@@ -547,6 +544,15 @@ protected:
 
     void mouseMoveEvent(QMouseEvent *event) override
     {
+        const int hovered = tabAt(event->position().toPoint());
+        if (m_hoveredTab != hovered) {
+            m_hoveredTab = hovered;
+        }
+        update();
+        if (m_closeClickedDock && (event->buttons() & Qt::LeftButton)) {
+            event->accept();
+            return;
+        }
         if (event->buttons() != Qt::LeftButton) {
             m_doubleClickedDock.clear();
         } else if (m_doubleClickedDock && (event->globalPosition().toPoint() - m_doubleClickPos).manhattanLength() >= QApplication::startDragDistance()) {
@@ -560,6 +566,25 @@ protected:
 
     void mouseReleaseEvent(QMouseEvent *event) override
     {
+        if (event->button() == Qt::LeftButton && m_closeClickedDock) {
+            const auto dock = std::exchange(m_closeClickedDock, {});
+            const int index = tabAt(event->position().toPoint());
+            const bool closeDock = index >= 0 && closeRect(index).contains(event->position().toPoint()) && dock == tabBar()->dockWidgetAt(index);
+            event->accept();
+            if (closeDock) {
+                dock->close();
+            }
+            return;
+        }
+        if (event->button() == Qt::MiddleButton) {
+            const auto dock = std::exchange(m_middleClickedDock, {});
+            const bool closeDock = dock && dock == tabBar()->dockWidgetAt(event->position().toPoint());
+            event->accept();
+            if (closeDock) {
+                dock->close();
+            }
+            return;
+        }
         const auto dock = std::exchange(m_doubleClickedDock, {});
         QTabBar::mouseReleaseEvent(event);
         const QPoint pos = event->position().toPoint();
@@ -569,6 +594,13 @@ protected:
         }
     }
 
+    void leaveEvent(QEvent *event) override
+    {
+        m_hoveredTab = -1;
+        update();
+        KDDockWidgets::QtWidgets::TabBar::leaveEvent(event);
+    }
+
     void paintEvent(QPaintEvent *) override
     {
         QPainter painter(this);
@@ -576,6 +608,12 @@ protected:
         painter.fillRect(rect(), palette().window());
         const int chosen = currentIndex();
         const QColor windowColor = palette().window().color();
+        const QColor foreground = palette().windowText().color();
+        const QColor accent = palette().highlight().color();
+        const QColor raised = palette().button().color();
+        const QColor divider = KColorUtils::mix(windowColor, foreground, 0.16);
+        const bool bottomTabs = shape() == QTabBar::RoundedSouth || shape() == QTabBar::TriangularSouth;
+        painter.fillRect(0, bottomTabs ? 0 : height() - 1, width(), 1, divider);
         for (int index = 0; index < count(); ++index) {
             const QRect tab = tabRect(index).adjusted(3, 3, -3, -2);
             QString label = tabText(index);
@@ -584,24 +622,103 @@ protected:
                 label.remove(mnemonic, 1);
             }
             const bool chosenTab = index == chosen;
-            QColor fill = windowColor;
-            if (chosenTab) {
-                fill = windowColor.lighter(145);
-                painter.setPen(Qt::NoPen);
+            const bool hovered = index == m_hoveredTab;
+            const QColor fill = chosenTab ? KColorUtils::mix(raised, accent, 0.12) : hovered ? KColorUtils::mix(raised, foreground, 0.06) : windowColor;
+            if (chosenTab || hovered) {
+                painter.setPen(chosenTab && hasFocus() ? accent : KColorUtils::mix(fill, foreground, 0.18));
                 painter.setBrush(fill);
-                painter.drawRoundedRect(tab, 5, 5);
-                painter.setPen(Qt::NoPen);
-                painter.setBrush(palette().highlight().color());
-                painter.drawRoundedRect(QRect(tab.left() + 8, tab.bottom() - 2, qMax(8, tab.width() - 16), 2), 1, 1);
+                painter.drawRoundedRect(QRectF(tab).adjusted(0.5, 0.5, -0.5, -0.5), 4, 4);
             }
-            painter.setPen(ColorContrast::readableTextColor(fill, chosenTab ? palette().highlightedText().color() : palette().windowText().color()));
-            painter.drawText(tab, Qt::AlignCenter, label);
+            if (chosenTab && tab.width() > 16) {
+                painter.fillRect(tab.left() + 8, tab.bottom() - 2, tab.width() - 16, 2, accent);
+            }
+            painter.setPen(ColorContrast::readableTextColor(fill, foreground));
+            QRect labelRect = tab.adjusted(4, 0, -22, 0);
+            const int timecodeWidth = isPreviewTab(index) ? previewTimecodeWidth() : 0;
+            if (timecodeWidth && labelRect.width() > timecodeWidth + 8) {
+                const QRect timecodeRect = labelRect.adjusted(labelRect.width() - timecodeWidth, 0, 0, 0);
+                labelRect.setRight(timecodeRect.left() - 8);
+                if (m_previewProxy) {
+                    const QString timecode = m_previewProxy->timecode();
+                    painter.save();
+                    painter.setFont(previewTimecodeFont());
+                    painter.setPen(ColorContrast::readableTextColor(fill, palette().placeholderText().color()));
+                    painter.drawText(timecodeRect, Qt::AlignRight | Qt::AlignVCenter | Qt::TextForceLeftToRight,
+                                     painter.fontMetrics().elidedText(timecode, Qt::ElideLeft, timecodeRect.width()));
+                    painter.restore();
+                }
+            }
+            painter.drawText(labelRect, Qt::AlignCenter, fontMetrics().elidedText(label, Qt::ElideRight, labelRect.width()));
+            const QRect close = closeRect(index);
+            QColor closeFill = fill;
+            if (hovered && close.contains(mapFromGlobal(QCursor::pos()))) {
+                closeFill = KColorUtils::mix(fill, foreground, 0.12);
+                painter.setBrush(closeFill);
+                painter.setPen(Qt::NoPen);
+                painter.drawRoundedRect(close, 3, 3);
+            }
+            painter.setPen(QPen(ColorContrast::readableTextColor(closeFill, foreground), 1.5));
+            painter.drawLine(close.topLeft() + QPoint(5, 5), close.bottomRight() - QPoint(5, 5));
+            painter.drawLine(close.topRight() + QPoint(-5, 5), close.bottomLeft() + QPoint(5, -5));
         }
     }
 
 private:
+    bool isPreviewTab(int index) const
+    {
+        const auto *dock = tabBar()->dockWidgetAt(index);
+        return dock && dock->uniqueName() == QLatin1String("clipmonitor");
+    }
+
+    QFont previewTimecodeFont() const
+    {
+        QFont timecodeFont = font();
+        timecodeFont.setFamilies(QFontDatabase::systemFont(QFontDatabase::FixedFont).families());
+        return timecodeFont;
+    }
+
+    int previewTimecodeWidth() const
+    {
+        // Reserve a third frame digit for high frame rates and allow for pixel rounding.
+        return QFontMetrics(previewTimecodeFont(), this).horizontalAdvance(QStringLiteral("00:00:00:000")) + 4;
+    }
+
+    void connectPreviewTimecode()
+    {
+        for (int index = 0; index < count(); ++index) {
+            if (!isPreviewTab(index)) {
+                continue;
+            }
+            auto *dock = static_cast<KDDockWidgets::QtWidgets::DockWidget *>(KDDockWidgets::QtCommon::View_qt::asQWidget(tabBar()->dockWidgetAt(index)));
+            if (auto *monitor = qobject_cast<Monitor *>(dock->widget())) {
+                auto *proxy = monitor->getControllerProxy();
+                if (m_previewProxy != proxy) {
+                    disconnect(m_previewTimecodeConnection);
+                    m_previewProxy = proxy;
+                    m_previewTimecodeConnection = connect(proxy, &MonitorProxy::timecodeChanged, this, [this, previewDock = QPointer(tabBar()->dockWidgetAt(index))] {
+                        if (previewDock) {
+                            const int tabIndex = tabBar()->indexOfDockWidget(previewDock);
+                            if (tabIndex >= 0) {
+                                QTabBar::update(tabRect(tabIndex));
+                            }
+                        }
+                    });
+                    QTabBar::update(tabRect(index));
+                }
+                return;
+            }
+        }
+        disconnect(m_previewTimecodeConnection);
+        m_previewProxy.clear();
+    }
+
+    QPointer<MonitorProxy> m_previewProxy;
+    QMetaObject::Connection m_previewTimecodeConnection;
     QPointer<KDDockWidgets::Core::DockWidget> m_doubleClickedDock;
+    QPointer<KDDockWidgets::Core::DockWidget> m_middleClickedDock;
+    QPointer<KDDockWidgets::Core::DockWidget> m_closeClickedDock;
     QPoint m_doubleClickPos;
+    int m_hoveredTab{-1};
 };
 
 class KdenliveDockGroup : public KDDockWidgets::QtWidgets::Group
@@ -631,6 +748,8 @@ public:
         , m_controller(controller)
         , m_windowTitleBar(parent && parent->is(KDDockWidgets::Core::ViewType::FloatingWindow))
     {
+        setBackgroundRole(QPalette::Button);
+        setAutoFillBackground(true);
         connect(pCore.get(), &Core::hideBars, this, [this](bool hide) {
             const auto *group = m_controller->group();
             if (group && group->isInMainWindow()) {
@@ -682,12 +801,9 @@ public:
     void paintEvent(QPaintEvent *) override
     {
         QPainter p(this);
-        QColor separatorColor = hovered ? palette().highlight().color() : palette().midlight().color();
-        if (hovered) {
-            separatorColor.setAlpha(128);
-        }
-        QPen pen(separatorColor);
-        pen.setWidth(2);
+        QColor separatorColor = hovered ? palette().highlight().color() : palette().windowText().color();
+        separatorColor.setAlpha(hovered ? 128 : 48);
+        const QPen pen(separatorColor, hovered ? 2 : 1);
         if (m_controller->isVertical()) {
             // Vertical rect
             p.fillRect(QWidget::rect(), palette().window());

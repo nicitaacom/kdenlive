@@ -423,7 +423,7 @@
     </entry>
 
     <entry name="waveformScaler" type="Int">
-      <label>Vertical scaler for audio waveform.</label>
+      <label>Vertical zoom for audio waveform display.</label>
       <default>1</default>
     </entry>
 
@@ -438,8 +438,8 @@
     </entry>
 
     <entry name="normalizechannels" type="Bool">
-      <label>Normalize audio channels in thumbnails.</label>
-      <default>true</default>
+      <label>Normalize source peaks before applying clip and track volume in waveform thumbnails.</label>
+      <default>false</default>
     </entry>
     <entry name="autotrackheight" type="Bool">
       <label>Adjust all tracks height to fit in view.</label>

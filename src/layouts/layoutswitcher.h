@@ -23,6 +23,7 @@ public:
     void setLayouts(const QList<QPair<QString, QString>> &layouts, const QString &currentLayout = QString());
     QString currentLayout() const;
     void setCurrentLayout(const QString &layoutId);
+    void updateAppearance();
 
 Q_SIGNALS:
     void layoutSelected(const QString &layoutName);

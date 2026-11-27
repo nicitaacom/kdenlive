@@ -32,16 +32,25 @@
 #include <KSelectAction>
 #include <KStandardAction>
 #include <QApplication>
+#include <QAbstractButton>
+#include <QAbstractSpinBox>
 #include <QCheckBox>
 #include <QClipboard>
+#include <QComboBox>
 #include <QDialogButtonBox>
 #include <QFormLayout>
+#include <QKeyEvent>
+#include <QLineEdit>
+#include <QPlainTextEdit>
+#include <QProgressBar>
+#include <QTextEdit>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QJsonValue>
 #include <QMenu>
 #include <QPointer>
+#include <QPushButton>
 #include <QStackedWidget>
 #include <QStyle>
 #include <QTabWidget>
@@ -304,6 +313,31 @@ KeyframeContainer::KeyframeContainer(std::shared_ptr<AssetParameterModel> model,
     hlay->addWidget(m_viewswitch);
     m_layout->addRow(hlay);
 
+    if (m_model->getAssetId() == QLatin1String("blur_moving_object")) {
+        auto *sampleRow = new QHBoxLayout;
+        auto *previous = new QPushButton(i18n("Previous selection"), parent);
+        auto *next = new QPushButton(i18n("Next selection"), parent);
+        m_nextSampleButton = next;
+        m_sampleLabel = new QLabel(parent);
+        m_sampleLabel->setWordWrap(true);
+        m_sampleLabel->setToolTip(i18n("Draw or adjust the rectangle on the monitor at each selection. Review the interpolated blur between selections."));
+        m_sampleProgress = new QProgressBar(parent);
+        m_sampleProgress->setTextVisible(true);
+        m_sampleProgress->setFormat(i18n("Selection %v of %m"));
+        m_sampleProgress->setAccessibleName(i18n("Selection progress"));
+        next->setToolTip(i18n("Advance to the next selection (Enter)"));
+        sampleRow->addWidget(previous);
+        sampleRow->addWidget(next);
+        m_layout->addRow(m_sampleProgress);
+        m_layout->addRow(m_sampleLabel);
+        m_layout->addRow(sampleRow);
+        qApp->installEventFilter(this);
+        connect(previous, &QPushButton::clicked, this, [this]() { goToSample(-1); });
+        connect(next, &QPushButton::clicked, this, [this]() { goToSample(1); });
+        connect(m_model.get(), &QAbstractItemModel::dataChanged, this, [this]() { updateSampleLabel(); });
+        updateSampleLabel();
+    }
+
     connect(m_time, &TimecodeDisplay::timeCodeEditingFinished, this, [&]() { slotSetPosition(-1, true); });
     connect(m_keyframeview, &KeyframeView::seekToPos, this, &KeyframeContainer::slotSeekToPos);
     connect(m_keyframeview, &KeyframeView::atKeyframe, this, &KeyframeContainer::slotAtKeyframe);
@@ -426,6 +460,10 @@ KeyframeContainer::KeyframeContainer(std::shared_ptr<AssetParameterModel> model,
     m_editorviewcontainer->setFixedHeight(m_editorviewcontainer->currentWidget()->height());
     m_baseHeight = m_editorviewcontainer->height() + m_toolbar->sizeHint().height();
     m_addedHeight = mrg.top() + mrg.bottom() + m_layout->horizontalSpacing();
+    if (m_sampleProgress) {
+        m_addedHeight += m_sampleProgress->sizeHint().height() + m_sampleLabel->sizeHint().height() + m_nextSampleButton->sizeHint().height() +
+                         3 * m_layout->verticalSpacing();
+    }
     if (isColorWheel) {
         addParameter(index);
     }
@@ -555,6 +593,7 @@ void KeyframeContainer::slotSetPosition(int pos, bool update)
     slotAtKeyframe(m_keyframes->hasKeyframe(pos + (m_isRelative ? 0 : pCore->getItemIn(m_keyframes->getOwnerId()))), m_keyframes->singleKeyframe());
     m_addDeleteAction->setEnabled(pos > 0);
     slotRefreshParams();
+    updateSampleLabel();
 
     if (update) {
         Q_EMIT seekToPos(pos + offset);
@@ -573,8 +612,9 @@ void KeyframeContainer::slotAtKeyframe(bool atKeyframe, bool singleKeyframe)
 
     int pos = pCore->getMonitorPosition(m_model->monitorId);
     bool outside = !pCore->itemContainsPos(m_keyframes->getOwnerId(), pos);
-    Q_EMIT updateEffectKeyframe(atKeyframe || singleKeyframe, outside);
-    bool enableWidgets = (m_monitorActive && atKeyframe) || singleKeyframe;
+    const bool editableMovingBlur = m_model->getAssetId() == QLatin1String("blur_moving_object") && m_monitorActive && !outside;
+    Q_EMIT updateEffectKeyframe(atKeyframe || singleKeyframe || editableMovingBlur, outside);
+    bool enableWidgets = (m_monitorActive && (atKeyframe || editableMovingBlur)) || singleKeyframe;
     m_selectType->setEnabled(enableWidgets);
     if (m_geom) {
         m_geom->setEnabled(enableWidgets);
@@ -754,6 +794,11 @@ void KeyframeContainer::addParameter(const QPersistentModelIndex &index)
         }
         connect(m_geom.get(), &GeometryWidget::valueChanged, this, [this, index](const QString &v, int ix, int frame) {
             Q_EMIT activateEffect();
+            if (m_model->getAssetId() == QLatin1String("blur_moving_object") && !m_keyframes->hasKeyframe(frame)) {
+                if (!m_keyframes->addKeyframe(GenTime(frame, pCore->getCurrentFps()), KeyframeType::Linear)) {
+                    return;
+                }
+            }
             m_keyframes->updateKeyframe(GenTime(frame, pCore->getCurrentFps()), QVariant(v), ix, index);
         });
         connect(m_geom.get(), &GeometryWidget::updateMonitorGeometry, this, [this](const QRect r) {
@@ -1328,8 +1373,104 @@ void KeyframeContainer::slotSeekToPos(int pos)
     slotAtKeyframe(m_keyframes->hasKeyframe(pos + (m_isRelative ? 0 : pCore->getItemIn(m_keyframes->getOwnerId()))), m_keyframes->singleKeyframe());
     m_addDeleteAction->setEnabled(pos > 0);
     slotRefreshParams();
+    updateSampleLabel();
 
     Q_EMIT seekToPos(pos + (canHaveZone ? in : 0));
+}
+
+QVector<int> KeyframeContainer::samplePositions() const
+{
+    const int duration = m_model->data(m_index, AssetParameterModel::ParentDurationRole).toInt();
+    const int rate = qBound(1, m_model->getParamFromName(QStringLiteral("selections_per_minute")).toInt(), 60);
+    const double spacing = 60.0 * pCore->getCurrentFps() / rate;
+    QVector<int> positions{0};
+    if (duration <= 1 || spacing <= 0) {
+        return positions;
+    }
+    // Round each time from the clip start, avoiding accumulated frame rounding drift.
+    for (int sample = 1;; ++sample) {
+        const int frame = qRound(sample * spacing);
+        if (frame >= duration - 1) {
+            break;
+        }
+        if (frame > positions.last()) {
+            positions.append(frame);
+        }
+    }
+    positions.append(duration - 1);
+    return positions;
+}
+
+void KeyframeContainer::updateSampleLabel()
+{
+    if (!m_sampleLabel) {
+        return;
+    }
+    const QVector<int> positions = samplePositions();
+    const int frame = m_time->getValue();
+    const int sample = positions.indexOf(frame);
+    const auto nextSample = std::upper_bound(positions.cbegin(), positions.cend(), frame);
+    const int progress = qBound(1, int(nextSample - positions.cbegin()), int(positions.size()));
+    m_sampleProgress->setRange(0, positions.size());
+    m_sampleProgress->setValue(progress);
+    const int offset = m_isRelative ? 0 : pCore->getItemIn(m_keyframes->getOwnerId());
+    if (sample < 0) {
+        m_sampleLabel->setText(i18n("Between selections — review the blur as the object moves."));
+    } else if (!m_keyframes->hasKeyframe(frame + offset)) {
+        m_sampleLabel->setText(i18n("Selection %1 of %2 — not yet set. Use Next or Previous selection to edit it.", sample + 1, positions.size()));
+    } else if (sample == positions.size() - 1) {
+        m_sampleLabel->setText(i18n("Last selection — adjust the rectangle and review the blur throughout the clip."));
+    } else {
+        m_sampleLabel->setText(i18n("Adjust the rectangle on the monitor, then press Enter for the next selection. Review between selections."));
+    }
+}
+
+bool KeyframeContainer::eventFilter(QObject *watched, QEvent *event)
+{
+    if (!m_sampleProgress || !m_model->isActive() || !m_monitorActive || !m_parent->isVisible() ||
+        (event->type() != QEvent::KeyPress && event->type() != QEvent::ShortcutOverride)) {
+        return QObject::eventFilter(watched, event);
+    }
+    auto *key = static_cast<QKeyEvent *>(event);
+    if ((key->key() != Qt::Key_Return && key->key() != Qt::Key_Enter) || key->modifiers() != Qt::NoModifier || key->isAutoRepeat()) {
+        return QObject::eventFilter(watched, event);
+    }
+    QWidget *focus = QApplication::focusWidget();
+    // Drawing on the monitor can leave keyboard focus in the timeline. The
+    // active effect and its in-range monitor still identify this workflow.
+    if (qobject_cast<QLineEdit *>(focus) || qobject_cast<QAbstractSpinBox *>(focus) ||
+        qobject_cast<QTextEdit *>(focus) || qobject_cast<QPlainTextEdit *>(focus) || qobject_cast<QComboBox *>(focus) ||
+        (qobject_cast<QAbstractButton *>(focus) && focus != m_nextSampleButton) || QApplication::activeModalWidget()) {
+        return QObject::eventFilter(watched, event);
+    }
+    if (event->type() == QEvent::ShortcutOverride) {
+        event->accept();
+    } else {
+        goToSample(1);
+    }
+    return true;
+}
+
+void KeyframeContainer::goToSample(int direction)
+{
+    const QVector<int> positions = samplePositions();
+    const int frame = m_time->getValue();
+    int target = direction > 0 ? positions.last() : positions.first();
+    if (direction > 0) {
+        for (int position : positions) {
+            if (position > frame) { target = position; break; }
+        }
+    } else {
+        for (auto it = positions.crbegin(); it != positions.crend(); ++it) {
+            if (*it < frame) { target = *it; break; }
+        }
+    }
+    const int offset = m_isRelative ? 0 : pCore->getItemIn(m_keyframes->getOwnerId());
+    if (!m_keyframes->hasKeyframe(target + offset)) {
+        m_keyframes->addKeyframe(GenTime(target + offset, pCore->getCurrentFps()), KeyframeType::Linear);
+    }
+    Q_EMIT activateEffect();
+    slotSeekToPos(target);
 }
 
 int KeyframeContainer::getCurrentView()

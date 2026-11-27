@@ -66,7 +66,10 @@ void MonitorAudioLevel::refreshScope(const QSize & /*size*/, bool /*full*/)
 
 void MonitorAudioLevel::refreshPixmap()
 {
-    if (m_audioLevelWidget) m_audioLevelWidget->refreshPixmap();
+    if (m_audioLevelWidget) {
+        m_audioLevelWidget->setPalette(palette());
+        m_audioLevelWidget->refreshPixmap();
+    }
 }
 
 void MonitorAudioLevel::setAudioValues(const QVector<double> &values)

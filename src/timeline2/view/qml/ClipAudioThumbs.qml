@@ -18,7 +18,8 @@ Row {
     readonly property int maxWidth: 2048
     property int totalChunks: 0
     property bool usesOffset: false
-    property int offset: -1
+    property int offset: 0
+    property int peakRevision: 0
 
     opacity: parentClip.clipState === K.PlaylistState.Disabled ? 0.2 : 1
     anchors.fill: parent
@@ -33,12 +34,11 @@ Row {
         waveTimer.start()
     }
 
-    function reload(reset) {
-        if (reset === 0) {
-            waveform.offset = 0
-            waveform.totalChunks = 0
-            waveformRepeater.model = 0
-        }
+    function reloadPeaks() {
+        ++peakRevision
+    }
+
+    function reload() {
         waveTimer.start()
     }
 
@@ -59,21 +59,18 @@ Row {
             // Having too many chunks causes major slowdowns. In this case, we use an offset and only allow up to 10 chunks
             waveform.usesOffset = true
             updatedOffset = Math.max(0, Math.floor(waveform.parentClip.scrollStart / waveform.maxWidth - 2))
-            if (updatedOffset < waveform.offset || updatedOffset > (waveform.offset + 5) || total != waveform.totalChunks) {
-                // Enforce repaint
-                //waveformRepeater.model = 0
-            } else {
+            if (updatedOffset >= waveform.offset && updatedOffset <= waveform.offset + 5 && total === waveform.totalChunks) {
                 // All required audio thumbs chunks are already painted
                 return
             }
-            chunks = Math.min(10, total - updatedOffset)
+            chunks = Math.max(0, Math.min(10, total - updatedOffset))
         } else {
             waveform.usesOffset = false
             updatedOffset = 0
         }
         waveform.offset = updatedOffset
         waveform.totalChunks = total
-        if (waveformRepeater.model === undefined || chunks !== waveformRepeater.model.length) {
+        if (chunks !== waveformRepeater.model) {
             waveformRepeater.model = chunks
         }
     }
@@ -87,7 +84,7 @@ Row {
         id: waveformRepeater
         K.TimelineWaveform {
             required property int index
-            width: waveform.maxWidth < waveform.width ? (index + waveform.offset == waveform.totalChunks - 1 ? waveform.width % waveform.maxWidth : waveform.maxWidth) : Math.round(waveform.width)
+            width: Math.max(0, Math.min(waveform.maxWidth, Math.round(waveform.width) - (index + waveform.offset) * waveform.maxWidth))
             height: waveform.height
             channels: waveform.parentClip.audioChannels
             binId: waveform.parentClip.binId
@@ -96,14 +93,22 @@ Row {
             scaleFactor: waveform.timeScale
             format: K.KdenliveSettings.displayallchannels
             normalize: K.KdenliveSettings.normalizechannels
+            verticalZoom: K.KdenliveSettings.waveformScaler
+            peakRevision: waveform.peakRevision
+            gain: Math.pow(10, waveform.parentClip.parentTrack.volume / 20)
+            muted: waveform.parentClip.parentTrack.isDisabled || waveform.parentClip.clipState === K.PlaylistState.Disabled
+            clipFilters: waveform.parentClip.audioWaveformFilters
+            trackFilters: waveform.parentClip.parentTrack.audioWaveformFilters
+            trackFrameOffset: waveform.parentClip.modelStart - waveform.parentClip.inPoint
             speed: waveform.parentClip.speed
-            property int aWaveInPoint: Math.round((waveform.parentClip.inPoint + ((index + waveform.offset) * waveform.maxWidth / scaleFactor)) * Math.abs(waveform.parentClip.speed))
-            waveInPoint: aWaveInPoint
-            waveOutPoint: aWaveInPoint + Math.round(width / scaleFactor * Math.abs(waveform.parentClip.speed))
+            waveInPoint: (waveform.parentClip.inPoint + (index + waveform.offset) * waveform.maxWidth / scaleFactor) * Math.abs(speed)
+            waveOutPoint: waveInPoint + width / scaleFactor * Math.abs(speed)
             bgColorEven: waveform.parentClip.selected ? waveform.audioColor : waveform.audioColor.darker(1.5) //K.KdenliveSettings.thumbColor1.darker(5)
             bgColorOdd: waveform.parentClip.selected ? waveform.audioColor : waveform.audioColor.darker(1.5)//K.KdenliveSettings.thumbColor2.darker(5)
-            fgColorEven: waveform.parentClip.selected ? K.KdenliveSettings.thumbColor1 :  K.KdenliveSettings.thumbColor1.darker(1.5)
-            fgColorOdd: waveform.parentClip.selected ? K.KdenliveSettings.thumbColor2 : K.KdenliveSettings.thumbColor2.darker(1.5)
+            // Keep the waveform bright when unselected too; darkening it against the
+            // already-dark clip background made quieter sections nearly disappear.
+            fgColorEven: K.KdenliveSettings.thumbColor1
+            fgColorOdd: K.KdenliveSettings.thumbColor2
             drawChannelNames: false //(index + waveform.offset) == 0
         }
     }

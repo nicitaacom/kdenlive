@@ -22,6 +22,7 @@
 #include "monitormanager.h"
 #include "project/dialogs/guideslist.h"
 #include "timelinewidget.h"
+#include "utils/uidensitystyle.h"
 
 #include <QAction>
 #include <QActionGroup>
@@ -66,7 +67,11 @@ TimelineWidget::~TimelineWidget()
 
 void TimelineWidget::updateEffectFavorites()
 {
-    const QMap<QString, QString> effects = sortedItems(KdenliveSettings::favorite_effects(), false);
+    QMap<QString, QString> effects = sortedItems(KdenliveSettings::favorite_effects(), false);
+    // These privacy effects are intended to be immediately discoverable from
+    // a clip's context menu, even when the user has not customized favorites.
+    effects.insert(i18n("Blur Area"), QStringLiteral("blur_area"));
+    effects.insert(i18n("Blur Moving Object"), QStringLiteral("blur_moving_object"));
     QMapIterator<QString, QString> i(effects);
     m_favEffects->clear();
     while (i.hasNext()) {
@@ -153,6 +158,7 @@ void TimelineWidget::setTimelineMenu(QMenu *clipMenu, QMenu *compositionMenu, QM
 
     m_timelineClipMenu->addMenu(m_favEffects);
     m_timelineClipMenu->addMenu(m_favCompositions);
+    addMenuRowDividers(m_timelineClipMenu);
     m_timelineMenu->addMenu(m_favCompositions);
     m_timelineMenu->addMenu(m_addClipMenu);
 }

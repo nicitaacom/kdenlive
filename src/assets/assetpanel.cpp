@@ -18,8 +18,8 @@
 #include "transitions/view/mixstackview.hpp"
 #include "transitions/view/transitionstackview.hpp"
 
-#include "utils/colorcontrast.h"
 #include "view/assetparameterview.hpp"
+#include "utils/colorcontrast.h"
 
 #include <KColorScheme>
 #include <KColorUtils>
@@ -34,13 +34,24 @@
 #include <QFontDatabase>
 #include <QFormLayout>
 #include <QGridLayout>
+#include <QHBoxLayout>
 #include <QLabel>
+#include <QLineEdit>
+#include <QListWidget>
 #include <QMenu>
+#include <QMovie>
+#include <QPainter>
+#include <QPushButton>
+#include <QRegularExpression>
 #include <QScrollArea>
 #include <QScrollBar>
+#include <QShortcut>
+#include <QStandardPaths>
 #include <QToolBar>
 #include <QToolButton>
 #include <QVBoxLayout>
+#include <algorithm>
+#include <limits>
 #include <utility>
 
 AssetPanel::AssetPanel(QWidget *parent)
@@ -168,6 +179,47 @@ AssetPanel::AssetPanel(QWidget *parent)
     lay->addWidget(m_mixWidget);
     lay->addWidget(m_effectStackWidget);
     lay->addWidget(m_maskManager);
+    m_cutTransitions = new QWidget(m_container);
+    auto *cutLayout = new QVBoxLayout(m_cutTransitions);
+    cutLayout->setContentsMargins(12, 12, 12, 12);
+    m_cutTransitionSearch = new QLineEdit(m_cutTransitions);
+    m_cutTransitionSearch->setPlaceholderText(i18n("Search transitions"));
+    m_cutTransitionSearch->setClearButtonEnabled(true);
+    auto *findTransition = new QShortcut(QKeySequence::Find, m_cutTransitions);
+    findTransition->setContext(Qt::WidgetWithChildrenShortcut);
+    connect(findTransition, &QShortcut::activated, m_cutTransitionSearch, qOverload<>(&QLineEdit::setFocus));
+    m_cutTransitionList = new QListWidget(m_cutTransitions);
+    auto *applyTransition = new QPushButton(i18n("Add Transition"), m_cutTransitions);
+    auto *cutSearchLayout = new QHBoxLayout;
+    cutSearchLayout->addWidget(m_cutTransitionSearch, 1);
+    cutSearchLayout->addWidget(applyTransition);
+    cutLayout->addLayout(cutSearchLayout);
+    cutLayout->addWidget(m_cutTransitionList, 1);
+    m_cutTransitionList->setViewMode(QListView::IconMode);
+    m_cutTransitionList->setResizeMode(QListView::Adjust);
+    m_cutTransitionList->setMovement(QListView::Static);
+    m_cutTransitionList->setIconSize(QSize(144, 81));
+    m_cutTransitionList->setGridSize(QSize(160, 118));
+    m_cutTransitionList->setWordWrap(true);
+    m_cutTransitionList->setMouseTracking(true);
+    m_cutPreview = new QMovie(this);
+    connect(m_cutPreview, &QMovie::frameChanged, this, [this]() {
+        if (m_previewItem) {
+            m_previewItem->setIcon(QIcon(m_cutPreview->currentPixmap()));
+        }
+    });
+    connect(m_cutTransitionList, &QListWidget::itemEntered, this, [this](QListWidgetItem *item) {
+        m_cutPreview->stop();
+        m_previewItem = nullptr;
+        const QString file = item->data(Qt::UserRole + 2).toString();
+        if (!file.isEmpty()) {
+            m_previewItem = item;
+            m_cutPreview->setFileName(file);
+            m_cutPreview->start();
+        }
+    });
+    lay->addWidget(m_cutTransitions);
+
     m_emptyState = new QWidget(m_container);
     m_emptyState->setAttribute(Qt::WA_TransparentForMouseEvents);
     auto *emptyLayout = new QVBoxLayout(m_emptyState);
@@ -200,6 +252,33 @@ AssetPanel::AssetPanel(QWidget *parent)
     styleEmptyState();
     connect(pCore.get(), &Core::updatePalette, this, styleEmptyState);
 
+    connect(m_cutTransitionSearch, &QLineEdit::textChanged, this, [this](const QString &text) {
+        for (int i = 0; i < m_cutTransitionList->count(); ++i) {
+            auto *item = m_cutTransitionList->item(i);
+            item->setHidden(!item->text().contains(text, Qt::CaseInsensitive));
+        }
+    });
+    auto applySelected = [this]() {
+        auto *item = m_cutTransitionList->currentItem();
+        if (!item || item->isHidden() || !m_applyCutTransition) {
+            return;
+        }
+        const QString outgoing = item->data(Qt::UserRole).toString();
+        const QString incoming = item->data(Qt::UserRole + 1).toString();
+        auto apply = std::exchange(m_applyCutTransition, {});
+        apply(outgoing, incoming);
+    };
+    connect(applyTransition, &QPushButton::clicked, this, applySelected);
+    connect(m_cutTransitionList, &QListWidget::itemDoubleClicked, this, [applySelected](QListWidgetItem *) { applySelected(); });
+    connect(m_cutTransitionSearch, &QLineEdit::returnPressed, this, [this, applySelected]() {
+        for (int i = 0; i < m_cutTransitionList->count(); ++i) {
+            if (!m_cutTransitionList->item(i)->isHidden()) {
+                m_cutTransitionList->setCurrentRow(i);
+                applySelected();
+                break;
+            }
+        }
+    });
     m_sc = new QScrollArea;
     m_sc->setHorizontalScrollBarPolicy(Qt::ScrollBarAsNeeded);
     m_sc->setVerticalScrollBarPolicy(Qt::ScrollBarAsNeeded);
@@ -217,6 +296,7 @@ AssetPanel::AssetPanel(QWidget *parent)
     m_mixWidget->setVisible(false);
     m_effectStackWidget->setVisible(false);
     m_maskManager->setVisible(false);
+    m_cutTransitions->setVisible(false);
     updateEmptyState();
     connect(this, &AssetPanel::slotSwitchCollapseAll, m_effectStackWidget, &EffectStackView::slotSwitchCollapseAll);
     connect(m_effectStackWidget, &EffectStackView::checkScrollBar, this, &AssetPanel::slotCheckWheelEventFilter);
@@ -242,6 +322,109 @@ AssetPanel::AssetPanel(QWidget *parent)
     m_dragScrollTimer.setSingleShot(true);
     m_dragScrollTimer.setInterval(200);
     connect(&m_dragScrollTimer, &QTimer::timeout, this, &AssetPanel::checkDragScroll);
+}
+
+void AssetPanel::showCutTransitions(std::function<void(const QString &, const QString &)> apply)
+{
+    clear();
+    m_applyCutTransition = std::move(apply);
+    m_cutTransitionSearch->clear();
+    m_cutPreview->stop();
+    m_previewItem = nullptr;
+    m_cutTransitionList->clear();
+    QPixmap noPreview(144, 81);
+    noPreview.fill(palette().alternateBase().color());
+    {
+        QPainter painter(&noPreview);
+        painter.setPen(palette().text().color());
+        painter.drawText(noPreview.rect(), Qt::AlignCenter, i18n("No preview"));
+    }
+    const auto assets = EffectsRepository::get()->getNames();
+    QMap<QString, QString> incoming;
+    QMultiMap<QString, QString> incomingByNumber;
+    static const QRegularExpression numberPattern(QStringLiteral("^\\s*(\\d+)\\.(\\d+)\\b"));
+    for (const auto &asset : assets) {
+        const QDomElement xml = EffectsRepository::get()->getXml(asset.first);
+        if (xml.attribute(QStringLiteral("nativePresetVersion")) == QLatin1String("1") &&
+            xml.attribute(QStringLiteral("transitionRole")) == QLatin1String("in")) {
+            const QString name = xml.firstChildElement(QStringLiteral("name")).text();
+            incoming.insert(name, asset.first);
+            const auto number = numberPattern.match(name);
+            if (number.hasMatch()) {
+                incomingByNumber.insert(number.captured(1) + QLatin1Char('.') + number.captured(2), asset.first);
+            }
+        }
+    }
+    struct CutTransition {
+        QString outgoingId;
+        QString incomingId;
+        QString name;
+        int family;
+        int number;
+    };
+    QVector<CutTransition> transitions;
+    for (const auto &asset : assets) {
+        const QDomElement xml = EffectsRepository::get()->getXml(asset.first);
+        if (xml.attribute(QStringLiteral("nativePresetVersion")) != QLatin1String("1") ||
+            xml.attribute(QStringLiteral("transitionRole")) != QLatin1String("out")) {
+            continue;
+        }
+        const QString rawName = xml.firstChildElement(QStringLiteral("name")).text();
+        if (!rawName.contains(QLatin1String("(1)"))) {
+            continue;
+        }
+        QString pairName = rawName;
+        pairName.replace(QLatin1String("(1)"), QLatin1String("(2)"));
+        QString incomingId = incoming.value(pairName);
+        const auto number = numberPattern.match(rawName);
+        if (incomingId.isEmpty() && number.hasMatch()) {
+            // Several source pairs use different durations, spelling or A/B
+            // suffixes. Only fall back to the catalog number if it is unique.
+            const auto candidates = incomingByNumber.values(number.captured(1) + QLatin1Char('.') + number.captured(2));
+            if (candidates.size() == 1) {
+                incomingId = candidates.constFirst();
+            }
+        }
+        if (incomingId.isEmpty()) {
+            continue;
+        }
+        QString displayName = asset.second;
+        displayName.replace(QLatin1String(" (1)"), QString());
+        transitions.push_back({asset.first, incomingId, displayName,
+                               number.hasMatch() ? number.captured(1).toInt() : std::numeric_limits<int>::max(),
+                               number.hasMatch() ? number.captured(2).toInt() : std::numeric_limits<int>::max()});
+    }
+    std::sort(transitions.begin(), transitions.end(), [](const CutTransition &a, const CutTransition &b) {
+        if (a.family != b.family) {
+            return a.family < b.family;
+        }
+        if (a.number != b.number) {
+            return a.number < b.number;
+        }
+        const int nameOrder = QString::localeAwareCompare(a.name, b.name);
+        return nameOrder == 0 ? a.outgoingId < b.outgoingId : nameOrder < 0;
+    });
+    for (const auto &transition : std::as_const(transitions)) {
+        auto *item = new QListWidgetItem(transition.name, m_cutTransitionList);
+        item->setData(Qt::UserRole, transition.outgoingId);
+        item->setData(Qt::UserRole + 1, transition.incomingId);
+        const QString preview = QStandardPaths::locate(QStandardPaths::AppDataLocation,
+            QStringLiteral("transitions/previews/native/%1.gif").arg(transition.outgoingId));
+        item->setData(Qt::UserRole + 2, preview);
+        QMovie firstFrame(preview);
+        if (!preview.isEmpty() && firstFrame.jumpToFrame(0)) {
+            item->setIcon(QIcon(firstFrame.currentPixmap()));
+            item->setToolTip(i18n("Hover to preview"));
+        } else {
+            item->setIcon(QIcon(noPreview));
+            item->setToolTip(i18n("Preview not available"));
+        }
+    }
+    m_assetTitle->setText(i18n("Add Transition"));
+    m_titleAction->setVisible(true);
+    m_cutTransitions->setVisible(true);
+    updateEmptyState();
+    m_cutTransitionSearch->setFocus();
 }
 
 void AssetPanel::showTransition(int tid, const std::shared_ptr<AssetParameterModel> &transitionModel)
@@ -404,6 +587,10 @@ void AssetPanel::clear()
     m_mixWidget->setVisible(false);
     m_mixWidget->unsetModel();
     m_maskManager->setVisible(false);
+    m_cutTransitions->setVisible(false);
+    m_cutPreview->stop();
+    m_previewItem = nullptr;
+    m_applyCutTransition = {};
     m_effectStackWidget->setVisible(false);
     m_splitButton->setVisible(false);
     m_saveEffectStack->setVisible(false);
@@ -421,7 +608,7 @@ void AssetPanel::clear()
 void AssetPanel::updateEmptyState()
 {
     const bool showStack = !m_effectStackWidget->isHidden();
-    const bool showPlaceholder = m_transitionWidget->isHidden() && m_mixWidget->isHidden() && m_maskManager->isHidden()
+    const bool showPlaceholder = m_transitionWidget->isHidden() && m_mixWidget->isHidden() && m_maskManager->isHidden() && m_cutTransitions->isHidden()
         && (!showStack || !m_effectStackWidget->hasVisibleControls());
 
     if (showPlaceholder) {

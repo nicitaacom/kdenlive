@@ -18,6 +18,7 @@ SPDX-License-Identifier: GPL-3.0-only OR LicenseRef-KDE-Accepted-GPL
 #include "core.h"
 #include "doc/kdenlivedoc.h"
 #include "effects/effectstack/model/effectstackmodel.hpp"
+#include "effects/effectsrepository.hpp"
 #include "groupsmodel.hpp"
 #include "kdenlivesettings.h"
 #include "mainwindow.h"
@@ -262,6 +263,63 @@ bool TimelineFunctions::requestClipCut(std::shared_ptr<TimelineItemModel> timeli
     }
     TRACE_RES(result);
     return result;
+}
+
+bool TimelineFunctions::requestCutTransition(const std::shared_ptr<TimelineItemModel> &timeline, int outgoingClip, int incomingClip,
+                                             const QString &outgoingPreset, const QString &incomingPreset, Fun &undo, Fun &redo, int *incomingSegment)
+{
+    if (!timeline || !timeline->isClip(outgoingClip) || !timeline->isClip(incomingClip) ||
+        !EffectsRepository::get()->exists(outgoingPreset) || !EffectsRepository::get()->exists(incomingPreset)) {
+        return false;
+    }
+    const int trackId = timeline->getClipTrackId(incomingClip);
+    const int cut = timeline->getClipPosition(incomingClip);
+    if (trackId < 0 || trackId != timeline->getClipTrackId(outgoingClip) ||
+        timeline->getClipPosition(outgoingClip) + timeline->getClipPlaytime(outgoingClip) != cut ||
+        timeline->getMixDuration(incomingClip) > 0 || timeline->hasClipEndMix(outgoingClip)) {
+        return false;
+    }
+    const auto track = timeline->getTrackById_const(trackId);
+    if (!track || track->isLocked() || track->isAudioTrack()) {
+        return false;
+    }
+    const auto outXml = EffectsRepository::get()->getXml(outgoingPreset);
+    const auto inXml = EffectsRepository::get()->getXml(incomingPreset);
+    const int outFrames = outXml.attribute(QStringLiteral("transitionFrames")).toInt();
+    const int inFrames = inXml.attribute(QStringLiteral("transitionFrames")).toInt();
+    if (outFrames < 1 || inFrames < 1 || outXml.attribute(QStringLiteral("nativePresetVersion")) != QLatin1String("1") ||
+        inXml.attribute(QStringLiteral("nativePresetVersion")) != QLatin1String("1") ||
+        outXml.attribute(QStringLiteral("transitionRole")) != QLatin1String("out") || inXml.attribute(QStringLiteral("transitionRole")) != QLatin1String("in")) {
+        return false;
+    }
+    Fun localUndo = []() { return true; };
+    Fun localRedo = []() { return true; };
+    bool ok = true;
+    if (timeline->getClipPlaytime(outgoingClip) > outFrames) {
+        ok = requestClipCut(timeline, outgoingClip, cut - outFrames, localUndo, localRedo);
+    }
+    if (ok && timeline->getClipPlaytime(incomingClip) > inFrames) {
+        ok = requestClipCut(timeline, incomingClip, cut + inFrames, localUndo, localRedo);
+    }
+    const int outSegment = track->getClipByPosition(cut - 1);
+    const int inSegment = track->getClipByPosition(cut);
+    if (ok && timeline->isClip(outSegment) && timeline->isClip(inSegment)) {
+        ok = timeline->getClipPtr(outSegment)->addEffectWithUndo(outgoingPreset, localUndo, localRedo).first;
+        if (ok) {
+            ok = timeline->getClipPtr(inSegment)->addEffectWithUndo(incomingPreset, localUndo, localRedo).first;
+        }
+    } else {
+        ok = false;
+    }
+    if (!ok) {
+        localUndo();
+        return false;
+    }
+    UPDATE_UNDO_REDO_NOLOCK(localRedo, localUndo, undo, redo);
+    if (incomingSegment) {
+        *incomingSegment = inSegment;
+    }
+    return true;
 }
 
 bool TimelineFunctions::requestClipCut(const std::shared_ptr<TimelineItemModel> &timeline, int clipId, int position, Fun &undo, Fun &redo)

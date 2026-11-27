@@ -9,6 +9,7 @@
 #include <QVBoxLayout>
 #include <QWidget>
 #include <memory>
+#include <functional>
 
 #include "definitions.h"
 
@@ -27,6 +28,10 @@ class TransitionStackView;
 class MaskManager;
 class MixStackView;
 class QLabel;
+class QLineEdit;
+class QListWidget;
+class QListWidgetItem;
+class QMovie;
 
 /** @class AssetPanel
     @brief This class is the widget that provides interaction with the asset currently selected.
@@ -46,6 +51,8 @@ public:
 
     /** @brief Shows the parameters of the given effect stack model */
     void showEffectStack(const QString &itemName, const std::shared_ptr<EffectStackModel> &effectsModel, QSize frameSize, bool showKeyframes);
+    /** @brief Choose a paired native transition for a timeline cut. */
+    void showCutTransitions(std::function<void(const QString &, const QString &)> apply);
 
     /** @brief Clear the panel so that it doesn't display anything */
     void clear();
@@ -83,6 +90,12 @@ protected:
     MixStackView *m_mixWidget{nullptr};
     EffectStackView *m_effectStackWidget{nullptr};
     MaskManager *m_maskManager{nullptr};
+    QWidget *m_cutTransitions{nullptr};
+    QLineEdit *m_cutTransitionSearch{nullptr};
+    QListWidget *m_cutTransitionList{nullptr};
+    QMovie *m_cutPreview{nullptr};
+    QListWidgetItem *m_previewItem{nullptr};
+    std::function<void(const QString &, const QString &)> m_applyCutTransition;
 
 private:
     void updateEmptyState();

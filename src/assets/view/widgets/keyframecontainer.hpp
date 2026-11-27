@@ -29,6 +29,9 @@ class KDualAction;
 class GeometryWidget;
 class QStackedWidget;
 class QTabWidget;
+class QLabel;
+class QProgressBar;
+class QPushButton;
 
 class KeyframeContainer : public QObject
 {
@@ -55,6 +58,9 @@ public:
     int minimumHeight() const;
     /** @brief Initialize the needed scene and monitor helper for the effect/asset. Should be called before addParameter when setting up the widget. */
     void initNeededSceneAndHelper();
+
+protected:
+    bool eventFilter(QObject *watched, QEvent *event) override;
 
 public Q_SLOTS:
     void slotRefresh();
@@ -136,6 +142,12 @@ private:
     std::unique_ptr<GeometryWidget> m_geom;
     int m_curveContainerHeight{0};
     int m_fixedHeight{0};
+    QLabel *m_sampleLabel{nullptr};
+    QProgressBar *m_sampleProgress{nullptr};
+    QPushButton *m_nextSampleButton{nullptr};
+    QVector<int> samplePositions() const;
+    void updateSampleLabel();
+    void goToSample(int direction);
 
 Q_SIGNALS:
     void addIndex(QPersistentModelIndex ix);

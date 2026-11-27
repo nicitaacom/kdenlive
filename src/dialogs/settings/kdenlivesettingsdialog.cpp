@@ -49,6 +49,7 @@ SPDX-License-Identifier: GPL-3.0-only OR LicenseRef-KDE-Accepted-GPL
 #include <QScreen>
 #include <QSize>
 #include <QStackedWidget>
+#include <QStyledItemDelegate>
 #include <QThread>
 #include <QTimer>
 #include <QtConcurrent/QtConcurrentRun>
@@ -136,6 +137,16 @@ KdenliveSettingsDialog::KdenliveSettingsDialog(QMap<QString, QString> mappable_a
     const QSize availableSize = screen()->availableGeometry().size();
     auto *pages = pageWidget();
     if (auto *navigation = pages->findChild<QListView *>(QString(), Qt::FindDirectChildrenOnly)) {
+        pages->setItemDelegate(new QStyledItemDelegate(pages));
+        const int iconSize = navigation->style()->pixelMetric(QStyle::PM_SmallIconSize, nullptr, navigation);
+        navigation->setIconSize(QSize(iconSize, iconSize));
+        navigation->setMouseTracking(true);
+        navigation->setStyleSheet(QStringLiteral(
+            "QListView { background: palette(base); border: 1px solid palette(midlight); border-radius: 5px; }"
+            "QListView::item { padding: 6px 8px; border-left: 2px solid transparent; }"
+            "QListView::item:hover { background: palette(button); }"
+            "QListView::item:selected { background: palette(alternate-base); color: palette(text); border-left-color: palette(highlight); }"));
+        // KF computes the sidebar width before the compact delegate and its padding are installed.
         const int scrollbarWidth = navigation->style()->pixelMetric(QStyle::PM_ScrollBarExtent, nullptr, navigation);
         const int labelWidth = navigation->sizeHintForColumn(0) + 2 * navigation->frameWidth();
         navigation->setFixedWidth(qMin(labelWidth + scrollbarWidth, availableSize.width() / 3));

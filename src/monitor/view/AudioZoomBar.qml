@@ -116,6 +116,7 @@ Rectangle {
                     audioStream: audioSeekZone.monitorController.audioStreams[streamContainer.index]
                     format: audioSeekZone.monitorController.clipHasAV ? false : K.KdenliveSettings.displayallchannels
                     normalize: K.KdenliveSettings.normalizechannels
+                    verticalZoom: K.KdenliveSettings.waveformScaler
                     property int aClipDuration: audioSeekZone.duration + 1
                     scaleFactor: audioSeekZone.width / aClipDuration
                     waveInPoint: 0

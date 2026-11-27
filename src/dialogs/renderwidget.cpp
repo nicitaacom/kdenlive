@@ -28,6 +28,7 @@
 #include "renderpresets/renderpresetmodel.hpp"
 #include "renderpresets/renderpresetrepository.hpp"
 
+#include <KColorUtils>
 #include <KGuiItem>
 #include <KIO/DesktopExecParser>
 #include <KIO/JobUiDelegateFactory>
@@ -63,6 +64,7 @@
 #include <QScrollBar>
 #include <QStandardPaths>
 #include <QString>
+#include <QTabBar>
 #include <QTemporaryFile>
 #include <QThread>
 #include <QToolTip>
@@ -82,198 +84,208 @@
 // Running job status
 enum JOBSTATUS { WAITINGJOB = 0, STARTINGJOB, RUNNINGJOB, FINISHEDJOB, FAILEDJOB, ABORTEDJOB };
 
-RenderViewDelegate::RenderViewDelegate(QWidget *parent, bool secondaryLineIsPath)
+namespace {
+
+QRect renderRowContent(const QStyleOptionViewItem &option)
+{
+    return option.rect.adjusted(6, 7, -12, -7);
+}
+
+QRect renderRowFooter(const QStyleOptionViewItem &option)
+{
+    const QRect content = renderRowContent(option);
+    const int height = option.fontMetrics.height();
+    return QRect(content.left(), content.bottom() - height + 1, content.width(), height);
+}
+
+struct RenderJobLinks {
+    QString logLabel;
+    QString playlistLabel;
+    QRect logRect;
+    QRect playlistRect;
+    QRect remainingFooter;
+};
+
+RenderJobLinks renderJobLinks(const QStyleOptionViewItem &option, const QModelIndex &index)
+{
+    RenderJobLinks links;
+    const QRect footer = renderRowFooter(option);
+    links.remainingFooter = footer;
+    const auto placeLink = [&](const QString &text) {
+        const int width = option.fontMetrics.horizontalAdvance(text);
+        const QRect rect(links.remainingFooter.right() - width + 1, footer.top(), width, footer.height());
+        links.remainingFooter.setRight(rect.left() - 10);
+        return QStyle::visualRect(option.direction, footer, rect);
+    };
+    if (!index.data(RenderWidget::LogFileRole).toString().isEmpty()) {
+        links.logLabel = i18n("Show Log");
+        links.logRect = placeLink(links.logLabel);
+    }
+    if (!index.data(RenderWidget::PlaylistDisplayRole).toString().isEmpty()) {
+        links.playlistLabel = i18n("Show Xml");
+        links.playlistRect = placeLink(links.playlistLabel);
+    }
+    return links;
+}
+
+} // namespace
+
+RenderViewDelegate::RenderViewDelegate(QWidget *parent, bool scriptList)
     : QStyledItemDelegate(parent)
-    , m_adjustSecondaryPath(secondaryLineIsPath)
+    , m_scriptList(scriptList)
 {
 }
 
 bool RenderViewDelegate::helpEvent(QHelpEvent *event, QAbstractItemView *view, const QStyleOptionViewItem &option, const QModelIndex &index)
 {
-    if (index.column() != 1 || !index.isValid()) {
-        return QStyledItemDelegate::helpEvent(event, view, option, index);
+    if (index.isValid() && index.column() == 1 && !m_scriptList && event->type() == QEvent::ToolTip) {
+        const RenderJobLinks links = renderJobLinks(option, index);
+        QString tip = QDir::toNativeSeparators(index.data(Qt::DisplayRole).toString());
+        if (links.playlistRect.contains(event->pos())) {
+            tip = i18n("Show xml playlist used for rendering:\n%1", index.data(RenderWidget::PlaylistDisplayRole).toString());
+        } else if (links.logRect.contains(event->pos())) {
+            tip = i18n("Show render log file:\n %1", index.data(RenderWidget::LogFileRole).toString());
+        }
+        if (!tip.isEmpty()) {
+            QToolTip::showText(event->globalPos(), tip, view);
+            return true;
+        }
     }
-    // ... for non-tooltip events
-    if (event->type() != QEvent::ToolTip) {
-        return QStyledItemDelegate::helpEvent(event, view, option, index);
-    }
-    // Show custom tooltips when over audio/video drag areas
-    const QPoint pos = event->pos() - QPoint(0, option.rect.top());
-    if (m_playlistRect.contains(pos)) {
-        const QString playlistFile = index.data(RenderWidget::PlaylistDisplayRole).toString();
-        QToolTip::showText(event->globalPos(), i18n("Show xml playlist used for rendering:\n%1", playlistFile), view);
-        return true;
-    }
-    if (m_logRect.contains(pos)) {
-        const QString logFile = index.data(RenderWidget::LogFileRole).toString();
-        QToolTip::showText(event->globalPos(), i18n("Show render log file:\n %1", logFile), view);
-        return true;
-    }
-
-    // Otherwise, show default tooltip
     return QStyledItemDelegate::helpEvent(event, view, option, index);
 }
 
 bool RenderViewDelegate::editorEvent(QEvent *event, QAbstractItemModel *model, const QStyleOptionViewItem &option, const QModelIndex &index)
 {
-    if (index.isValid()) {
-        const QString playlistFile = index.data(RenderWidget::PlaylistDisplayRole).toString();
-        const QString logFile = index.data(RenderWidget::LogFileRole).toString();
-        if (logFile.isEmpty() && playlistFile.isEmpty()) {
-            return QStyledItemDelegate::editorEvent(event, model, option, index);
-        }
-        if (event->type() == QEvent::MouseButtonPress) {
-            auto *me = static_cast<QMouseEvent *>(event);
-            if (index.column() == 1) {
-                const QPoint pos = me->pos() - QPoint(0, option.rect.top());
-                if (m_logRect.contains(pos)) {
-                    QDesktopServices::openUrl(QUrl::fromLocalFile(logFile));
-                    event->accept();
-                    return true;
-                }
-                if (m_playlistRect.contains(pos)) {
-                    QDesktopServices::openUrl(QUrl::fromLocalFile(playlistFile));
-                    event->accept();
-                    return true;
-                }
-            }
-        } else if (event->type() == QEvent::MouseMove) {
-            auto *me = static_cast<QMouseEvent *>(event);
-            if (index.column() == 1) {
-                const QPoint pos = me->pos() - QPoint(0, option.rect.top());
-                if (m_logRect.contains(pos) || m_playlistRect.contains(pos)) {
-                    Q_EMIT hoverLink(true);
-                } else {
-                    Q_EMIT hoverLink(false);
-                }
-            }
+    if (index.isValid() && !m_scriptList && (event->type() == QEvent::MouseButtonPress || event->type() == QEvent::MouseMove)) {
+        const auto *mouseEvent = static_cast<QMouseEvent *>(event);
+        const RenderJobLinks links = index.column() == 1 ? renderJobLinks(option, index) : RenderJobLinks{};
+        const QPoint pos = mouseEvent->position().toPoint();
+        const bool overLog = links.logRect.contains(pos);
+        const bool overPlaylist = links.playlistRect.contains(pos);
+        if (event->type() == QEvent::MouseMove) {
+            Q_EMIT hoverLink(overLog || overPlaylist);
+        } else if (mouseEvent->button() == Qt::LeftButton && (overLog || overPlaylist)) {
+            const QString path = index.data(overLog ? RenderWidget::LogFileRole : RenderWidget::PlaylistDisplayRole).toString();
+            QDesktopServices::openUrl(QUrl::fromLocalFile(path));
+            event->accept();
+            return true;
         }
     }
     return QStyledItemDelegate::editorEvent(event, model, option, index);
 }
 
+QSize RenderViewDelegate::sizeHint(const QStyleOptionViewItem &option, const QModelIndex &index) const
+{
+    QSize size = QStyledItemDelegate::sizeHint(option, index);
+    size.setHeight(option.fontMetrics.height() * (m_scriptList ? 2 : 3) + 18);
+    return size;
+}
+
 void RenderViewDelegate::paint(QPainter *painter, const QStyleOptionViewItem &option, const QModelIndex &index) const
 {
-    if (index.column() == 1) {
-        painter->save();
-        QStyleOptionViewItem opt(option);
-        QStyle *style = opt.widget ? opt.widget->style() : QApplication::style();
-        const int textMargin = style->pixelMetric(QStyle::PM_FocusFrameHMargin) + 1;
-        style->drawPrimitive(QStyle::PE_PanelItemViewItem, &opt, painter, opt.widget);
-        const bool selected = (option.state & QStyle::State_Selected) != 0;
-        const QColor selectedTextColor = ColorContrast::readableTextColor(option.palette.highlight().color(), option.palette.highlightedText().color());
-        painter->setPen(selected ? selectedTextColor : option.palette.text().color());
+    const QPalette &palette = option.palette;
+    const QColor base = palette.base().color();
+    const QColor accent = palette.highlight().color();
+    const QColor foreground = palette.text().color();
+    const bool selected = option.state.testFlag(QStyle::State_Selected);
+    const QColor rowBase = option.features.testFlag(QStyleOptionViewItem::Alternate) ? palette.alternateBase().color() : base;
+    const QColor surface = selected ? KColorUtils::mix(rowBase, accent, 0.16) : rowBase;
+    const auto *view = qobject_cast<const QAbstractItemView *>(option.widget);
+    const QRect row = view ? QRect(0, option.rect.top(), view->viewport()->width(), option.rect.height()) : option.rect;
+    const QColor frame = selected ? KColorUtils::mix(surface, accent, view && view->hasFocus() ? 0.8 : 0.5)
+                                  : KColorUtils::mix(surface, foreground, 0.14);
 
-        QFont font = painter->font();
-        font.setBold(true);
-        painter->setFont(font);
-        QRect r1 = option.rect;
-        r1.adjust(0, textMargin, 0, -textMargin);
-        int mid = int((r1.height() / 2));
-        r1.setBottom(r1.y() + mid);
-        QRect bounding;
-        painter->drawText(r1, Qt::AlignLeft | Qt::AlignTop, QDir::toNativeSeparators(index.data(Qt::DisplayRole).toString()), &bounding);
-        r1.moveTop(r1.bottom() - textMargin);
-        font.setBold(false);
-        painter->setFont(font);
-        if (m_adjustSecondaryPath) {
-            painter->drawText(r1, Qt::AlignLeft | Qt::AlignTop, QDir::toNativeSeparators(index.data(Qt::UserRole).toString()));
-        } else {
-            painter->drawText(r1, Qt::AlignLeft | Qt::AlignTop, index.data(Qt::UserRole).toString());
-        }
-        int progress = index.data(RenderWidget::ProgressRole).toInt();
-        if (progress > 0 && progress < 100) {
-            // draw progress bar
-            QColor color = option.palette.alternateBase().color();
-            QColor fgColor = selected ? selectedTextColor : option.palette.text().color();
-            color.setAlpha(150);
-            if (!selected) {
-                fgColor.setAlpha(150);
-            }
-            painter->setBrush(QBrush(color));
-            painter->setPen(QPen(fgColor));
-            int width = qMin(200, r1.width() - 4);
-            QRect bgrect(r1.left() + 2, option.rect.bottom() - 6 - textMargin, width, 6);
-            painter->drawRoundedRect(bgrect, 3, 3);
-            painter->setBrush(QBrush(fgColor));
-            bgrect.adjust(2, 2, 0, -1);
-            painter->setPen(Qt::NoPen);
-            bgrect.setWidth((width - 2) * progress / 100);
-            painter->drawRect(bgrect);
-        }
-        r1.setBottom(opt.rect.bottom());
-        r1.setTop(r1.bottom() - mid);
-        painter->drawText(r1, Qt::AlignLeft | Qt::AlignBottom, index.data(RenderWidget::ExtraInfoRole).toString());
-        if (!index.data(RenderWidget::LogFileRole).toString().isEmpty()) {
-            QFont ft = painter->font();
-            ft.setUnderline(true);
-            painter->setFont(ft);
-            QPalette pal = QApplication::palette();
-            if (selected) {
-                painter->setPen(selectedTextColor);
-            } else {
-                painter->setPen(pal.link().color());
-            }
-            r1.adjust(0, 0, -textMargin, -textMargin);
-            if (m_logRect.isNull()) {
-                painter->drawText(r1, Qt::AlignRight | Qt::AlignBottom, i18n("Show Log"), &m_logRect);
-                // On first show, invalidate xml rect as it will change
-                m_playlistRect = QRect();
-            } else {
-                painter->drawText(r1, Qt::AlignRight | Qt::AlignBottom, i18n("Show Log"));
-            }
-        }
-        if (!index.data(RenderWidget::PlaylistDisplayRole).toString().isEmpty()) {
-            QFont ft = painter->font();
-            ft.setUnderline(true);
-            painter->setFont(ft);
-            QPalette pal = QApplication::palette();
-            if (selected) {
-                painter->setPen(selectedTextColor);
-            } else {
-                painter->setPen(pal.link().color());
-            }
-            r1.adjust(0, 0, -m_logRect.width() - textMargin, 0);
-            if (m_playlistRect.isNull()) {
-                painter->drawText(r1, Qt::AlignRight | Qt::AlignBottom, i18n("Show Xml"), &m_playlistRect);
-            } else {
-                painter->drawText(r1, Qt::AlignRight | Qt::AlignBottom, i18n("Show Xml"));
-            }
-        }
-        painter->restore();
-    } else if (index.column() == 0 && (option.state & QStyle::State_Selected)) {
-        painter->save();
-        QStyleOptionViewItem opt(option);
-        QStyle *style = opt.widget ? opt.widget->style() : QApplication::style();
-        painter->fillRect(option.rect, option.palette.highlight());
+    painter->save();
+    painter->setClipRect(option.rect, Qt::IntersectClip);
+    painter->setRenderHint(QPainter::Antialiasing);
+    painter->fillRect(option.rect, base);
+    painter->setPen(QPen(frame, 1));
+    painter->setBrush(surface);
+    painter->drawRoundedRect(QRectF(row).adjusted(2.5, 2.5, -2.5, -2.5), 5, 5);
+
+    if (index.column() == 0) {
         const QIcon icon = index.data(Qt::DecorationRole).value<QIcon>();
-        if (!icon.isNull()) {
-            const QColor color = ColorContrast::bestTextColor({option.palette.highlight().color()});
-            const int iconSize = style->pixelMetric(QStyle::PM_SmallIconSize, &opt, opt.widget);
-            const QPixmap pixmap = icon.pixmap(iconSize, iconSize);
-            QPixmap tinted(pixmap.size());
-            tinted.fill(Qt::transparent);
-            tinted.setDevicePixelRatio(pixmap.devicePixelRatio());
-            QPainter iconPainter(&tinted);
-            iconPainter.drawPixmap(0, 0, pixmap);
-            iconPainter.setCompositionMode(QPainter::CompositionMode_SourceIn);
-            iconPainter.fillRect(tinted.rect(), color);
-            iconPainter.end();
-            const QSize logicalSize(qRound(pixmap.width() / pixmap.devicePixelRatio()), qRound(pixmap.height() / pixmap.devicePixelRatio()));
-            const QRect iconRect = QStyle::alignedRect(opt.direction, Qt::AlignCenter, logicalSize, option.rect);
-            painter->drawPixmap(iconRect, tinted);
-        }
+        const auto *style = option.widget ? option.widget->style() : QApplication::style();
+        const int size = style->pixelMetric(QStyle::PM_SmallIconSize, &option, option.widget);
+        const QRect rect = QStyle::alignedRect(option.direction, Qt::AlignCenter, QSize(size, size), option.rect);
+        icon.paint(painter, rect);
         painter->restore();
-    } else {
-        QStyledItemDelegate::paint(painter, option, index);
+        return;
     }
+
+    const QRect content = renderRowContent(option);
+    const auto alignment = QStyle::visualAlignment(option.direction, Qt::AlignLeft) | Qt::AlignVCenter;
+    const QFontMetrics metrics(option.font);
+    const auto drawElided = [&](const QRect &rect, const QString &text, Qt::TextElideMode elideMode = Qt::ElideRight) {
+        const QFontMetrics textMetrics(painter->font());
+        painter->drawText(rect, alignment, textMetrics.elidedText(text, elideMode, rect.width()));
+    };
+
+    QFont titleFont = option.font;
+    titleFont.setWeight(QFont::DemiBold);
+    painter->setFont(titleFont);
+    painter->setPen(ColorContrast::readableTextColor(surface, foreground));
+    const QString path = index.data(Qt::DisplayRole).toString();
+    const QString filename = m_scriptList ? path : QFileInfo(path).fileName();
+    const QRect title(content.left(), content.top(), content.width(), metrics.height());
+    drawElided(title, filename.isEmpty() ? QDir::toNativeSeparators(path) : filename, Qt::ElideMiddle);
+
+    painter->setFont(option.font);
+    const QColor secondary = ColorContrast::readableTextColor(surface, KColorUtils::mix(foreground, surface, 0.26));
+    painter->setPen(secondary);
+    const QRect subtitle = title.translated(0, metrics.height() + 2);
+    QString status = index.data(Qt::UserRole).toString();
+    if (m_scriptList) {
+        drawElided(subtitle, QDir::toNativeSeparators(status), Qt::ElideMiddle);
+        painter->restore();
+        return;
+    }
+
+    const int progress = index.data(RenderWidget::ProgressRole).toInt();
+    const bool showProgress = progress > 0 && progress < 100;
+    const QString extra = index.data(RenderWidget::ExtraInfoRole).toString();
+    if (showProgress && !extra.isEmpty()) {
+        status = i18nc("Render job status and track information", "%1 · %2", status, extra);
+    }
+    drawElided(subtitle, status);
+
+    const QRect footer = renderRowFooter(option);
+    const RenderJobLinks links = renderJobLinks(option, index);
+    if (showProgress) {
+        const QString progressText = i18nc("Rendering progress percentage", "%1%", progress);
+        const int progressTextWidth = metrics.horizontalAdvance(progressText);
+        const QRect progressLabel(links.remainingFooter.right() - progressTextWidth + 1, footer.top(), progressTextWidth, footer.height());
+        const int barWidth = progressLabel.left() - links.remainingFooter.left() - 8;
+        if (barWidth > 0) {
+            const int barHeight = qMax(6, metrics.height() / 2);
+            const QRect bar(links.remainingFooter.left(), footer.center().y() - barHeight / 2, barWidth, barHeight);
+            painter->setPen(Qt::NoPen);
+            painter->setBrush(KColorUtils::mix(surface, foreground, 0.15));
+            painter->drawRoundedRect(QStyle::visualRect(option.direction, footer, bar), barHeight / 2.0, barHeight / 2.0);
+            QRect fill = bar;
+            fill.setWidth(qMax(1, barWidth * progress / 100));
+            painter->setBrush(accent);
+            painter->drawRoundedRect(QStyle::visualRect(option.direction, footer, fill), barHeight / 2.0, barHeight / 2.0);
+            painter->setPen(secondary);
+            painter->drawText(QStyle::visualRect(option.direction, footer, progressLabel), alignment, progressText);
+        }
+    } else if (!extra.isEmpty()) {
+        drawElided(QStyle::visualRect(option.direction, footer, links.remainingFooter), extra);
+    }
+
+    QFont linkFont = option.font;
+    linkFont.setUnderline(true);
+    painter->setFont(linkFont);
+    painter->setPen(ColorContrast::readableTextColor(surface, palette.link().color()));
+    painter->drawText(links.logRect, alignment, links.logLabel);
+    painter->drawText(links.playlistRect, alignment, links.playlistLabel);
+    painter->restore();
 }
 
 RenderJobItem::RenderJobItem(QTreeWidget *parent, const QStringList &strings, int type)
     : QTreeWidgetItem(parent, strings, type)
     , m_status(-1)
 {
-    setSizeHint(1, QSize(parent->columnWidth(1), parent->fontMetrics().height() * 3));
     setStatus(WAITINGJOB);
 }
 
@@ -332,6 +344,38 @@ RenderWidget::RenderWidget(bool enableProxy, QWidget *parent)
     , m_blockProcessing(false)
 {
     m_view.setupUi(this);
+    auto *tabs = m_view.tabWidget->tabBar();
+    tabs->setExpanding(false);
+    tabs->setDrawBase(false);
+    const auto applyColors = [this, tabs]() {
+        const QPalette palette = qApp->palette();
+        const QColor window = palette.window().color();
+        const QColor button = palette.button().color();
+        const QColor accent = palette.highlight().color();
+        const QColor base = palette.base().color();
+        const QColor foreground = palette.text().color();
+        const QColor border = KColorUtils::mix(base, foreground, 0.18);
+        const QColor selected = KColorUtils::mix(base, accent, 0.12);
+        tabs->setPalette(palette);
+        tabs->setStyleSheet(QStringLiteral(
+            "QTabBar::tab { background: %1; border: 1px solid transparent; border-radius: 4px; margin: 0 2px 2px; padding: 5px 12px; }"
+            "QTabBar::tab:hover { background: %2; }"
+            "QTabBar::tab:selected { background: %2; border-color: %3; border-bottom-color: %4; }"
+            "QTabBar::tab:focus { border-color: %4; }")
+                                .arg(window.name(), button.name(), border.name(), accent.name()));
+        const QString frameStyle = QStringLiteral("QTreeView { background: %1; border: 1px solid %2; border-radius: 4px; }").arg(base.name(), border.name());
+        for (auto *view : {static_cast<QTreeView *>(m_view.running_jobs), static_cast<QTreeView *>(m_view.scripts_list)}) {
+            view->setPalette(palette);
+            view->setStyleSheet(frameStyle);
+        }
+        m_view.profileTree->setPalette(palette);
+        m_view.profileTree->setStyleSheet(frameStyle + QStringLiteral(
+            "QTreeView::item:selected { background: %1; color: %2; border-left: 2px solid %3; }")
+                                                          .arg(selected.name(), ColorContrast::readableTextColor(selected, foreground).name(), accent.name()));
+    };
+    applyColors();
+    connect(pCore.get(), &Core::updatePalette, this, applyColors);
+
     int size = style()->pixelMetric(QStyle::PM_SmallIconSize);
     QSize iconSize(size, size);
     KMemoryInfo memInfo;
@@ -529,17 +573,14 @@ RenderWidget::RenderWidget(bool enableProxy, QWidget *parent)
     m_view.running_jobs->setItemDelegate(m_jobsDelegate);
     m_view.running_jobs->setMouseTracking(true);
     connect(m_jobsDelegate, &RenderViewDelegate::hoverLink, this, [this](bool hover) {
-        if (hover) {
-            setCursor(Qt::PointingHandCursor);
-        } else {
-            setCursor(Qt::ArrowCursor);
-        }
+        m_view.running_jobs->viewport()->setCursor(hover ? Qt::PointingHandCursor : Qt::ArrowCursor);
     });
+    connect(m_view.running_jobs, &QAbstractItemView::viewportEntered, m_view.running_jobs->viewport(), &QWidget::unsetCursor);
 
     QHeaderView *header = m_view.running_jobs->header();
     header->setSectionResizeMode(0, QHeaderView::Fixed);
-    header->resizeSection(0, size + 4);
-    header->setSectionResizeMode(1, QHeaderView::ResizeToContents);
+    header->resizeSection(0, size + 16);
+    header->setSectionResizeMode(1, QHeaderView::Stretch);
 
     // ===== "Scripts" tab =====
     m_view.scripts_list->setHeaderLabels(QStringList() << QString() << i18n("Stored Playlists"));
@@ -547,7 +588,8 @@ RenderWidget::RenderWidget(bool enableProxy, QWidget *parent)
     m_view.scripts_list->setItemDelegate(m_scriptsDelegate);
     header = m_view.scripts_list->header();
     header->setSectionResizeMode(0, QHeaderView::Fixed);
-    header->resizeSection(0, size + 4);
+    header->resizeSection(0, size + 16);
+    header->setSectionResizeMode(1, QHeaderView::Stretch);
 
     // Find path for Kdenlive renderer
     if (KdenliveSettings::kdenliverendererpath().isEmpty() || !QFileInfo::exists(KdenliveSettings::kdenliverendererpath())) {
@@ -2099,7 +2141,6 @@ void RenderWidget::parseScriptFiles(const QString lastScript)
         QFile f(scriptpath.toLocalFile());
         auto icon = QFileIconProvider().icon(QFileInfo(f));
         item->setIcon(0, icon.isNull() ? QIcon::fromTheme(QStringLiteral("application-x-executable-script")) : icon);
-        item->setSizeHint(0, QSize(m_view.scripts_list->columnWidth(0), fontMetrics().height() * 2));
         item->setData(1, Qt::UserRole, QUrl(QUrl::fromEncoded(target.toUtf8())).url(QUrl::PreferLocalFile));
         item->setData(1, ParametersRole, scriptpath.toLocalFile());
         if (scriptFiles.at(i) == lastScript) {

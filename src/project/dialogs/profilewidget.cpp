@@ -39,6 +39,9 @@ ProfileWidget::ProfileWidget(QWidget *parent)
     QLineEdit *searchBar = new QLineEdit(this);
     searchBar->setPlaceholderText(i18n("Search…"));
     searchBar->setClearButtonEnabled(true);
+    searchBar->setStyleSheet(QStringLiteral(
+        "QLineEdit { background: palette(base); border: 1px solid palette(midlight); border-radius: 5px; padding: 2px 6px; }"
+        "QLineEdit:focus { border-color: palette(highlight); }"));
     labelLay->addWidget(searchBar);
 
     auto *fpsLabel = new QLabel(i18n("Fps:"), this);
@@ -67,6 +70,10 @@ ProfileWidget::ProfileWidget(QWidget *parent)
     auto *profileSplitter = new QSplitter;
 
     m_treeView = new QTreeView(this);
+    m_treeView->setMouseTracking(true);
+    m_treeView->setStyleSheet(QStringLiteral(
+        "QTreeView { background: palette(base); border: 1px solid palette(midlight); border-radius: 5px; }"
+        "QTreeView::item:selected { background: palette(alternate-base); color: palette(text); border-left: 2px solid palette(highlight); }"));
     m_treeModel = ProfileTreeModel::construct(this);
     m_filter = new ProfileFilter(this);
     m_filter->setSourceModel(m_treeModel.get());
@@ -106,9 +113,10 @@ ProfileWidget::ProfileWidget(QWidget *parent)
     m_descriptionPanel = new QTextEdit(this);
     m_descriptionPanel->setReadOnly(true);
     m_descriptionPanel->viewport()->setCursor(Qt::ArrowCursor);
-    m_descriptionPanel->viewport()->setBackgroundRole(QPalette::Mid);
+    m_descriptionPanel->setStyleSheet(QStringLiteral(
+        "QTextEdit { background: palette(alternate-base); border: 1px solid palette(midlight); border-radius: 5px; }"));
+    m_descriptionPanel->document()->setDocumentMargin(8);
     m_descriptionPanel->setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Preferred);
-    m_descriptionPanel->setFrameStyle(QFrame::NoFrame);
     m_descriptionPanel->setMinimumHeight(treeViewFontHeight);
     profileSplitter->addWidget(m_descriptionPanel);
 

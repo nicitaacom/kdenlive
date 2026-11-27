@@ -20,6 +20,8 @@ Item {
     required property int snapping
     required property bool isDisabled
     required property bool isAudio
+    required property real volume
+    required property var audioWaveformFilters
     required property bool isLocked
     required property int trackInternalId
     required property int trackThumbsFormat
@@ -248,6 +250,7 @@ Item {
                     timeremap: itemOnTrack.model.timeremap
                     audioChannels: itemOnTrack.model.audioChannels
                     audioStream: itemOnTrack.model.audioStream
+                    audioWaveformFilters: itemOnTrack.model.audioWaveformFilters
                     multiStream: itemOnTrack.model.multiStream
                     aStreamIndex: itemOnTrack.model.audioStreamIndex
                     isAudio: itemOnTrack.model.audio

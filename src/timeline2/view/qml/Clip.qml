@@ -49,6 +49,7 @@ Rectangle {
     required property bool timeremap
     required property int audioChannels
     required property int audioStream
+    required property var audioWaveformFilters
     required property bool multiStream
     required property int aStreamIndex
     required property bool showKeyframes
@@ -150,7 +151,7 @@ Rectangle {
         }
         //console.log('SCROLL START: ', clipRoot.scrollStart, '; VISIBLE: ', clipRoot.visible)
         if (isAudio && thumbsLoader.item) {
-            (thumbsLoader.item as ClipAudioThumbs).reload(1)
+            (thumbsLoader.item as ClipAudioThumbs).reload()
         }
         if (!clipRoot.hideClipViews && clipRoot.width > timelineScrollViewWidth) {
             let kfrView = effectRow.item as KeyframeView
@@ -208,7 +209,7 @@ Rectangle {
         width = clipDuration * timeScale
         if (parentTrack && parentTrack.isAudio && thumbsLoader.item) {
             // Duration changed, we may need a different number of repeaters
-            (thumbsLoader.item as ClipAudioThumbs).reload(1)
+            (thumbsLoader.item as ClipAudioThumbs).reload()
         }
     }
 
@@ -239,12 +240,11 @@ Rectangle {
     }
 
     onForceReloadAudioThumbChanged: {
-        // TODO: find a way to force reload of clip thumbs
         if (!isAudio) {
             return;
         }
         if (thumbsLoader.item) {
-            (thumbsLoader.item as ClipAudioThumbs).reload(0)
+            (thumbsLoader.item as ClipAudioThumbs).reloadPeaks()
         }
     }
 
@@ -1428,9 +1428,9 @@ Rectangle {
                             left: labelRect.left
                             leftMargin: itemBorder.border.width
                         }
-                        color: activePalette.text
-                        //style: Text.Outline
-                        //styleColor: 'black'
+                        color: 'white'
+                        style: clipRoot.selected ? Text.Normal : Text.Outline
+                        styleColor: 'black'
                     }
                 }
 
@@ -1502,7 +1502,7 @@ Rectangle {
 
                             icon {
                                 name: 'tools-wizard'
-                                color: activePalette.text
+                                color: clipRoot.isStackEnabled ? 'black' : 'white'
                                 height: effectLabel.height
                                 width: effectLabel.height
                             }
@@ -1529,8 +1529,7 @@ Rectangle {
                             leftMargin: 2
                             rightMargin: 2
                         }
-                        color: activePalette.text
-                        styleColor: 'black'
+                        color: 'white'
                     }
                 }
                 Rectangle {
@@ -2053,5 +2052,48 @@ Rectangle {
             visible: slipControler.visible
             opacity: 1
         }
+    }
+
+    MouseArea {
+        id: cutTransitionControl
+        objectName: "addCutTransition"
+        z: 1000
+        // Keep both trim handles available, including at cuts between clips.
+        x: trimInMouseArea.width
+        anchors.verticalCenter: parent.verticalCenter
+        width: 20
+        height: Math.min(28, clipRoot.height)
+        visible: clipRoot.width >= x + width + trimOutMouseArea.width
+        enabled: !clipRoot.isAudio && !clipRoot.isLocked && !clipRoot.isPanning
+                 && !clipRoot.someDragInProgress && K.Core.activeTool === K.ToolType.SelectTool
+        hoverEnabled: true
+        acceptedButtons: Qt.LeftButton
+        property bool eligible: false
+        onEntered: eligible = clipRoot.timeline.canAddCutTransition(clipRoot.clipId)
+        onPressed: mouse => { if (!eligible) mouse.accepted = false }
+        onClicked: {
+            if (eligible) {
+                clipRoot.timeline.chooseCutTransition(clipRoot.clipId)
+            }
+        }
+        cursorShape: eligible ? Qt.PointingHandCursor : Qt.ArrowCursor
+        Rectangle {
+            anchors.centerIn: parent
+            width: 20
+            height: 20
+            radius: 5
+            visible: parent.containsMouse && parent.eligible
+            color: activePalette.highlight
+            border.color: activePalette.highlightedText
+            Text {
+                anchors.centerIn: parent
+                text: "⋈"
+                color: activePalette.highlightedText
+                font.pixelSize: 15
+            }
+        }
+        ToolTip.visible: containsMouse && eligible
+        ToolTip.delay: 400
+        ToolTip.text: KI18n.i18n("Add transition")
     }
 }

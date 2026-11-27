@@ -17,8 +17,6 @@ import org.kde.kdenlive as K
 
 Rectangle {
     id: trackHeader
-    border.color: frameColor
-    border.width: 1
 
     required property K.TimelineController timeline
     required property K.TimelineItemModel controller
@@ -26,12 +24,12 @@ Rectangle {
     required property bool collapsed
     required property bool isDisabled
     required property bool isLocked
-    required property color trackColor
     required property color trackHeaderColor
     required property color selectedTrackColor
     required property color frameColor
     required property int trackTagWidth
     required property bool isSubtitleTrackVisible
+    readonly property bool current: !!controller && controller.isSubtitleTrack(timeline.activeTrack)
 
     signal toogleExpandTrack()
 
@@ -42,7 +40,21 @@ Rectangle {
     }
 
     visible: height > 0
-    color: (controller && controller.isSubtitleTrack(timeline.activeTrack)) ? Qt.tint(trackColor, selectedTrackColor) : trackColor
+    color: current ? Qt.tint(trackHeaderColor, selectedTrackColor) : trackHeaderColor
+    Rectangle {
+        anchors.left: parent.left
+        anchors.right: parent.right
+        anchors.bottom: parent.bottom
+        height: 1
+        color: trackHeader.frameColor
+    }
+    Rectangle {
+        anchors.top: parent.top
+        anchors.right: parent.right
+        anchors.bottom: parent.bottom
+        width: trackHeader.current ? 2 : 1
+        color: trackHeader.current ? activePalette.highlight : trackHeader.frameColor
+    }
     MouseArea {
         anchors.fill: parent
         onClicked: {
@@ -161,7 +173,6 @@ Rectangle {
         anchors.left: expandSubButton.right
         anchors.top: trackHeader.top
         anchors.bottom: trackHeader.bottom
-        property color bgColor: Qt.darker(trackHeader.trackHeaderColor, 0.55)
         visible: trackHeader.timeline.maxSubLayer > 0 && trackHeader.isSubtitleTrackVisible && !trackHeader.collapsed
 
         Repeater {
@@ -172,7 +183,7 @@ Rectangle {
                 required property int index
                 height: trackHeader.height / subLayerRepeater.count
                 width: subtitleLayerIndicator.width
-                color: subtitleLayerIndicator.bgColor
+                color: activePalette.base
                 border.color: trackHeader.frameColor
                 Text {
                     id: name

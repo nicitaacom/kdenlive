@@ -1546,6 +1546,23 @@ void Core::invalidateAudioRange(const QUuid &uuid, int /*in*/, int /*out*/)
 void Core::invalidateAudio(ObjectId itemId)
 {
     if (!m_guiConstructed || !m_mainWindow->getCurrentTimeline() || m_mainWindow->getCurrentTimeline()->loading) return;
+    if (itemId.type == KdenliveObjectType::TimelineClip || itemId.type == KdenliveObjectType::TimelineTrack) {
+        if (auto *timeline = m_mainWindow->getTimeline(itemId.uuid)) {
+            auto *model = timeline->model().get();
+            // Bin effect edits can propagate to the clip's producer after invalidation.
+            QMetaObject::invokeMethod(model, [model, itemId] {
+                QModelIndex index;
+                if (itemId.type == KdenliveObjectType::TimelineClip && model->isClip(itemId.itemId)) {
+                    index = model->makeClipIndexFromID(itemId.itemId);
+                } else if (itemId.type == KdenliveObjectType::TimelineTrack && model->isTrack(itemId.itemId)) {
+                    index = model->makeTrackIndexFromID(itemId.itemId);
+                }
+                if (index.isValid()) {
+                    Q_EMIT model->dataChanged(index, index, {TimelineModel::AudioWaveformFiltersRole});
+                }
+            }, Qt::QueuedConnection);
+        }
+    }
     switch (itemId.type) {
     case KdenliveObjectType::TimelineClip:
     case KdenliveObjectType::TimelineComposition: {
@@ -1654,6 +1671,9 @@ void Core::updateItemModel(ObjectId id, const QString &service, const QString &u
         if (updatedParam == QLatin1String("alpha") || updatedParam == QLatin1String("level")) {
             roles << TimelineModel::FadeOutMethodRole;
         }
+    }
+    if (service == QLatin1String("fadein") || service == QLatin1String("fadeout")) {
+        roles << TimelineModel::AudioWaveformFiltersRole;
     }
     tl->controller()->updateClip(id.itemId, roles);
 }

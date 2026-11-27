@@ -61,6 +61,24 @@ void MonitorManager::initMonitors(Monitor *clipMonitor, Monitor *projectMonitor)
     m_monitorsList.append(projectMonitor);
     connect(clipMonitor->getControllerProxy(), &MonitorProxy::playbackPositionChanged, this, &MonitorManager::followClipMonitorPlayback);
     connect(projectMonitor->getControllerProxy(), &MonitorProxy::positionChanged, this, [this](int position) { syncCompactClipPosition(position); });
+    // In the compact workspace the clip monitor can display the timeline. Send
+    // its transform gestures back to the timeline effect's project monitor.
+    connect(clipMonitor, &Monitor::effectChanged, this, [this](const QRectF &rect) {
+        if (timelineMonitor() == m_clipMonitor && (m_projectMonitor->effectSceneDisplayed(SceneType::MonitorSceneRotatedGeometry) ||
+                                                   m_projectMonitor->effectSceneDisplayed(SceneType::MonitorSceneGeometry))) {
+            Q_EMIT m_projectMonitor->effectChanged(rect);
+        }
+    });
+    connect(clipMonitor, &Monitor::effectRotationChanged, this, [this](double rotation) {
+        if (timelineMonitor() == m_clipMonitor && m_projectMonitor->effectSceneDisplayed(SceneType::MonitorSceneRotatedGeometry)) {
+            Q_EMIT m_projectMonitor->effectRotationChanged(rotation);
+        }
+    });
+    connect(clipMonitor, &Monitor::sceneChanged, this, [this](SceneType::MonitorSceneType type) {
+        if (timelineMonitor() == m_clipMonitor && (type == SceneType::MonitorSceneRotatedGeometry || type == SceneType::MonitorSceneGeometry)) {
+            Q_EMIT m_projectMonitor->sceneChanged(type);
+        }
+    });
 }
 
 void MonitorManager::appendMonitor(AbstractMonitor *monitor)

@@ -1,0 +1,22 @@
+<?xml version="1.0"?>
+<!DOCTYPE kpartgui>
+<effect xmlns="https://www.kdenlive.org" tag="kdenlive_region_blur" id="blur_moving_object" type="video">
+    <name>Blur Moving Object</name>
+    <description>Draw a rectangle around the object. Use Next selection and Previous selection to review the clip at regular intervals and adjust the rectangle. Kdenlive interpolates between selections; review the result between them.</description>
+    <author>Kdenlive</author>
+    <parameter type="animatedrect" name="region_rect" default="37.5% 37.5% 25% 25%" opacity="false">
+        <name>Object region</name>
+    </parameter>
+    <parameter type="constant" name="selections_per_minute" min="1" max="60" default="10">
+        <name>Selections per minute</name>
+        <comment>One selection every 60 divided by this value seconds. For example, 10 selections per minute means every 6 seconds. The final valid frame is also included.</comment>
+    </parameter>
+    <parameter type="list" name="region_mode" default="0" paramlist="0;1">
+        <name>Blur mode</name>
+        <paramlistdisplay>Gaussian blur,Pixelation</paramlistdisplay>
+    </parameter>
+    <parameter type="constant" name="region_strength" min="1" max="200" default="24">
+        <name>Strength</name>
+    </parameter>
+    <parameter type="fixed" name="region_filter" default="avfilter.gblur" value="avfilter.gblur" />
+</effect>

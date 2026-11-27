@@ -58,6 +58,64 @@ TEST_CASE("Effects stack", "[Effects]")
 
     REQUIRE(!anEffect.isEmpty());
 
+    SECTION("Paired native transition fits the cut and undoes atomically")
+    {
+        const int cut = 100 + timeline->getClipPlaytime(cid1);
+        REQUIRE(timeline->getClipPlaytime(cid1) > 15);
+        int incoming;
+        REQUIRE(timeline->requestClipInsertion(binId, tid1, cut, incoming));
+        REQUIRE(timeline->getClipPlaytime(incoming) > 15);
+        const QString outId = QStringLiteral("native.transition.18709a02-705f-4e45-b4b7-e1d01ea36578");
+        const QString inId = QStringLiteral("native.transition.80972334-1476-4e39-8f92-d515a72d12de");
+        Fun undo = []() { return true; };
+        Fun redo = []() { return true; };
+        int inSegment = -1;
+        REQUIRE(TimelineFunctions::requestCutTransition(timeline, cid1, incoming, outId, inId, undo, redo, &inSegment));
+        const int outSegment = timeline->getClipByPosition(tid1, cut - 1);
+        REQUIRE(inSegment == timeline->getClipByPosition(tid1, cut));
+        CHECK(timeline->getClipPlaytime(outSegment) == 15);
+        CHECK(timeline->getClipPlaytime(inSegment) == 15);
+        CHECK(timeline->getClipEffectStackModel(outSegment)->rowCount() == 2);
+        CHECK(timeline->getClipEffectStackModel(inSegment)->rowCount() == 2);
+        pCore->pushUndo(undo, redo, QStringLiteral("Add transition"));
+        undoStack->undo();
+        CHECK(timeline->getClipByPosition(tid1, cut - 1) == cid1);
+        CHECK(timeline->getClipByPosition(tid1, cut) == incoming);
+        CHECK(timeline->getClipEffectStackModel(cid1)->rowCount() == 0);
+        CHECK(timeline->getClipEffectStackModel(incoming)->rowCount() == 0);
+        undoStack->redo();
+        CHECK(timeline->getClipPlaytime(timeline->getClipByPosition(tid1, cut - 1)) == 15);
+        CHECK(timeline->getClipPlaytime(timeline->getClipByPosition(tid1, cut)) == 15);
+        CHECK(timeline->getClipEffectStackModel(timeline->getClipByPosition(tid1, cut))->rowCount() == 2);
+    }
+
+    SECTION("Paired native transition supports different outgoing and incoming durations")
+    {
+        const QString longBinId = KdenliveTests::createProducer(pCore->getProjectProfile(), "blue", binModel, 100);
+        int outgoing;
+        REQUIRE(timeline->requestClipInsertion(longBinId, tid1, 200, outgoing));
+        const int cut = 200 + timeline->getClipPlaytime(outgoing);
+        REQUIRE(timeline->getClipPlaytime(outgoing) > 45);
+        int incoming;
+        REQUIRE(timeline->requestClipInsertion(longBinId, tid1, cut, incoming));
+        REQUIRE(timeline->getClipPlaytime(incoming) > 45);
+        const QString outId = QStringLiteral("native.transition.a1c938de-4f58-4ab3-abd9-d986aaba68cf");
+        const QString inId = QStringLiteral("native.transition.7b7cc980-5669-44c9-a142-ce84afa06957");
+        Fun undo = []() { return true; };
+        Fun redo = []() { return true; };
+        int inSegment = -1;
+        REQUIRE(TimelineFunctions::requestCutTransition(timeline, outgoing, incoming, outId, inId, undo, redo, &inSegment));
+        CHECK(timeline->getClipPlaytime(timeline->getClipByPosition(tid1, cut - 1)) == 30);
+        CHECK(timeline->getClipPlaytime(inSegment) == 45);
+        pCore->pushUndo(undo, redo, QStringLiteral("Add transition"));
+        undoStack->undo();
+        CHECK(timeline->getClipByPosition(tid1, cut - 1) == outgoing);
+        CHECK(timeline->getClipByPosition(tid1, cut) == incoming);
+        undoStack->redo();
+        CHECK(timeline->getClipPlaytime(timeline->getClipByPosition(tid1, cut - 1)) == 30);
+        CHECK(timeline->getClipPlaytime(timeline->getClipByPosition(tid1, cut)) == 45);
+    }
+
     SECTION("Create and delete effects")
     {
         REQUIRE(model->appendEffect(anEffect));
@@ -115,6 +173,29 @@ TEST_CASE("Effects stack", "[Effects]")
         undoStack->undo();
         REQUIRE(model->rowCount() == 1);
         REQUIRE(model->checkConsistency());
+    }
+
+    SECTION("Privacy blur effects expose monitor geometry and serialize as one effect")
+    {
+        for (const QString &id : {QStringLiteral("blur_area"), QStringLiteral("blur_moving_object")}) {
+            REQUIRE(EffectsRepository::get()->exists(id));
+            REQUIRE(model->appendEffect(id));
+            REQUIRE(model->checkConsistency());
+            auto effect = std::static_pointer_cast<EffectItemModel>(model->getEffectStackRow(model->rowCount() - 1));
+            REQUIRE(effect->getAssetMltService() == QLatin1String("kdenlive_region_blur"));
+            REQUIRE(effect->getParamIndexFromName(QStringLiteral("region_rect")).isValid());
+            REQUIRE(effect->getParamIndexFromName(QStringLiteral("region_mode")).isValid());
+            REQUIRE(effect->getParamIndexFromName(QStringLiteral("region_strength")).isValid());
+            if (id == QLatin1String("blur_moving_object")) {
+                REQUIRE(effect->getParamIndexFromName(QStringLiteral("selections_per_minute")).isValid());
+            }
+            QDomDocument xml;
+            const QDomElement saved = model->toXml(xml);
+            REQUIRE(model->copyXmlEffect(saved));
+            REQUIRE(model->checkConsistency());
+            model->removeEffect(std::static_pointer_cast<EffectItemModel>(model->getEffectStackRow(model->rowCount() - 1)));
+            model->removeEffect(std::static_pointer_cast<EffectItemModel>(model->getEffectStackRow(model->rowCount() - 1)));
+        }
     }
 
     SECTION("Saved full-frame blurs are not given a new mask")

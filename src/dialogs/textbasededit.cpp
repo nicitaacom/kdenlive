@@ -16,9 +16,11 @@
 #include "pythoninterfaces/speechtotextwhisper.h"
 #include "timeline2/view/timelinecontroller.h"
 #include "timeline2/view/timelinewidget.h"
+#include "utils/colorcontrast.h"
 #include <profiles/profilemodel.hpp>
 
 #include <KColorScheme>
+#include <KColorUtils>
 #include <KLocalizedString>
 #include <KMessageBox>
 #include <KUrlRequesterDialog>
@@ -802,11 +804,9 @@ TextBasedEdit::TextBasedEdit(QWidget *parent)
         search_line->setFocus();
     });
     connect(search_line, &QLineEdit::textChanged, this, [this](const QString &searchText) {
-        QPalette palette = search_line->palette();
-        QColor bgColor = palette.color(QPalette::Base);
         if (searchText.length() <= 2) {
-            palette.setColor(QPalette::Base, bgColor);
-            search_line->setPalette(palette);
+            m_searchFound.reset();
+            updateSearchPalette();
             return;
         }
         // move to selection start
@@ -836,12 +836,7 @@ void TextBasedEdit::find()
 
 void TextBasedEdit::findNext()
 {
-    const QString searchText = search_line->text();
-    QPalette palette = search_line->palette();
-    QColor bgColor = palette.color(QPalette::Base);
-    if (searchText.length() <= 2) {
-        palette.setColor(QPalette::Base, bgColor);
-        search_line->setPalette(palette);
+    if (search_line->text().length() <= 2) {
         return;
     }
     QTextCursor cur = m_visualEditor->textCursor();
@@ -860,9 +855,6 @@ void TextBasedEdit::processSearch(bool forwards)
         flags = QTextDocument::FindBackward;
     }
     bool found = m_visualEditor->find(regexpString, flags);
-    QPalette palette = search_line->palette();
-    QColor bgColor = palette.color(QPalette::Base);
-    KColorScheme scheme(palette.currentColorGroup(), KColorScheme::Window);
     if (!found) {
         // Go back to document start to search again
         if (forwards) {
@@ -873,32 +865,46 @@ void TextBasedEdit::processSearch(bool forwards)
         found = m_visualEditor->find(regexpString, flags);
     }
     if (found) {
-        bgColor = scheme.background(KColorScheme::PositiveBackground).color();
         QTextCursor cur = m_visualEditor->textCursor();
         int end = qMax(0, cur.selectionEnd() - 1);
         if (m_visualEditor->document()->characterAt(end) != QLatin1Char(' ')) {
             cur.movePosition(QTextCursor::EndOfWord, QTextCursor::KeepAnchor);
             m_visualEditor->setTextCursor(cur);
         }
-    } else {
-        // Loop over, abort
-        bgColor = scheme.background(KColorScheme::NegativeBackground).color();
     }
-    palette.setColor(QPalette::Base, bgColor);
-    search_line->setPalette(palette);
+    m_searchFound = found;
+    updateSearchPalette();
 }
 
 void TextBasedEdit::findPrevious()
 {
-    const QString searchText = search_line->text();
-    QPalette palette = search_line->palette();
-    QColor bgColor = palette.color(QPalette::Base);
-    if (searchText.length() <= 2) {
-        palette.setColor(QPalette::Base, bgColor);
-        search_line->setPalette(palette);
-        return;
+    if (search_line->text().length() > 2) {
+        processSearch(false);
     }
-    processSearch(false);
+}
+
+void TextBasedEdit::changeEvent(QEvent *event)
+{
+    QWidget::changeEvent(event);
+    if (event->type() == QEvent::PaletteChange && m_searchFound.has_value()) {
+        updateSearchPalette();
+    }
+}
+
+void TextBasedEdit::updateSearchPalette()
+{
+    QPalette searchPalette;
+    if (m_searchFound.has_value()) {
+        const auto statusRole = *m_searchFound ? KColorScheme::PositiveText : KColorScheme::NegativeText;
+        const QPalette inherited = palette();
+        for (const auto group : {QPalette::Active, QPalette::Inactive, QPalette::Disabled}) {
+            const KColorScheme scheme(group, KColorScheme::View);
+            const QColor background = KColorUtils::mix(inherited.color(group, QPalette::Base), scheme.foreground(statusRole).color(), 0.16);
+            searchPalette.setColor(group, QPalette::Base, background);
+            searchPalette.setColor(group, QPalette::Text, ColorContrast::readableTextColor(background, inherited.color(group, QPalette::Text)));
+        }
+    }
+    search_line->setPalette(searchPalette);
 }
 
 void TextBasedEdit::slotZoomIn()

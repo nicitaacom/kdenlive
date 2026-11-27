@@ -110,10 +110,11 @@ Item {
             bottom: audioThumb.isAudioClip ? parent.bottom : parent.top
             horizontalCenter: parent.horizontalCenter
         }
-        color: "white"
+        color: activePalette.buttonText
         text: audioThumb.monitorController.clipStream
         background: Rectangle {
-            color: "#222277"
+            color: activePalette.button
+            radius: 3
         }
         visible: text != ""
         padding: 4
@@ -215,6 +216,7 @@ Item {
                     audioStream: audioThumb.monitorController.audioStreams[streamContainer.index]
                     format: K.KdenliveSettings.displayallchannels
                     normalize: K.KdenliveSettings.normalizechannels
+                    verticalZoom: K.KdenliveSettings.waveformScaler
                     property int aClipDuration: audioThumb.duration + 1
                     scaleFactor: audioThumb.width / aClipDuration / audioThumb.monitorController.timeZoomFactor
                     waveInPoint: waveform.aClipDuration * audioThumb.monitorController.timeZoomOffset

@@ -191,6 +191,34 @@ int main()
         mlt_filter_close(kernel);
     }
 
+    // The privacy effects' mode switch selects the Gaussian and pixelation
+    // kernels and keeps the result strictly inside the animated rectangle.
+    mlt_filter privacy = createNativeRegionBlur(profile, mlt_service_filter_type, "kdenlive_region_blur", nullptr);
+    mlt_service_set_profile(MLT_FILTER_SERVICE(privacy), profile);
+    mlt_properties privacyProperties = MLT_FILTER_PROPERTIES(privacy);
+    mlt_properties_set(privacyProperties, "region_rect", "8 8 40 24");
+    mlt_properties_set_int(privacyProperties, "region_strength", 12);
+    mlt_properties_set_int(privacyProperties, "region_mode", 0);
+    mlt_filter gaussian = mlt_factory_filter(profile, "avfilter.gblur", nullptr);
+    require(gaussian != nullptr, "Gaussian blur service is unavailable");
+    mlt_properties_set_int(MLT_FILTER_PROPERTIES(gaussian), "av.sigma", 12);
+    mlt_properties_set_int(MLT_FILTER_PROPERTIES(gaussian), "av.sigmaV", 12);
+    const auto gaussianFull = render(gaussian, input, width, height, 0);
+    checkArea(input, render(privacy, input, width, height, 0), gaussianFull, width, height, 8, 8, 48, 32, false);
+    mlt_properties_set_int(privacyProperties, "region_mode", 1);
+    mlt_filter pixelize = mlt_factory_filter(profile, "avfilter.pixelize", nullptr);
+    require(pixelize != nullptr, "Pixelation service is unavailable");
+    mlt_properties_set_int(MLT_FILTER_PROPERTIES(pixelize), "av.width", 12);
+    mlt_properties_set_int(MLT_FILTER_PROPERTIES(pixelize), "av.height", 12);
+    const auto pixelizedFull = render(pixelize, input, width, height, 0);
+    checkArea(input, render(privacy, input, width, height, 0), pixelizedFull, width, height, 8, 8, 48, 32, false);
+    mlt_properties_set(privacyProperties, "region_rect", "0=8 8 40 24;20=16 8 40 24");
+    checkArea(input, render(privacy, input, width, height, 0), pixelizedFull, width, height, 8, 8, 48, 32, false);
+    checkArea(input, render(privacy, input, width, height, 20), pixelizedFull, width, height, 16, 8, 56, 32, false);
+    mlt_filter_close(pixelize);
+    mlt_filter_close(gaussian);
+    mlt_filter_close(privacy);
+
     mlt_filter_close(second);
     mlt_filter_close(area);
     mlt_filter_close(blur);

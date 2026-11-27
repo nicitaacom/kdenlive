@@ -179,7 +179,8 @@ public:
         TrackActiveRole,    /// track only
         AudioRecordRole,    /// track only
         EffectZonesRole,    /// track only
-        TrackVolumeRole     /// track only, mixer gain in dB
+        TrackVolumeRole,    /// track only, mixer gain in dB
+        AudioWaveformFiltersRole /// clip and track volume effects
     };
 
     enum MoveResult { MoveSuccess, MoveErrorAudio, MoveErrorVideo, MoveErrorType, MoveErrorOther };

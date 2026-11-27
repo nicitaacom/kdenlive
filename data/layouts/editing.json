@@ -351,7 +351,7 @@
         "placeholders": [
           {
             "isFloatingWindow": false,
-            "itemIndex": 12,
+            "itemIndex": 2,
             "mainWindowUniqueName": "KdenliveKDDock"
           }
         ],
@@ -549,7 +549,6 @@
     "notes_widget",
     "media_browser",
     "onlineresources",
-    "effect_stack",
     "effect_list",
     "transition_list",
     "undo_history",
@@ -610,7 +609,6 @@
             "currentTabIndex": 0,
             "dockWidgets": [
               "mixer",
-              "effect_stack",
               "timeremap",
               "subtitles"
             ],
@@ -630,6 +628,7 @@
             "currentTabIndex": 0,
             "dockWidgets": [
               "project_bin",
+              "effect_stack",
               "transition_list",
               "effect_list",
               "clip_properties",

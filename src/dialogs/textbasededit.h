@@ -14,6 +14,8 @@
 #include <QTimer>
 #include <QTemporaryFile>
 
+#include <optional>
+
 class SpeechToText;
 class ProjectClip;
 
@@ -174,6 +176,7 @@ private Q_SLOTS:
 
 protected:
     bool eventFilter(QObject *obj, QEvent *event) override;
+    void changeEvent(QEvent *event) override;
 
 private:
     std::unique_ptr<QProcess> m_speechJob;
@@ -200,9 +203,11 @@ private:
     QActionGroup *m_modelsGroup{nullptr};
     QAction *m_translateAction;
     SpeechToText *m_stt;
+    std::optional<bool> m_searchFound;
     void applyFontSize();
     void enableEditActions(bool enable, bool enableStart = true);
     void buildWhisperModelsList(const QStringList whisperModels);
     void buildVoskModelsList(const QStringList models);
     void processSearch(bool forwards);
+    void updateSearchPalette();
 };

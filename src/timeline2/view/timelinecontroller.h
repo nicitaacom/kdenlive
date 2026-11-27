@@ -738,6 +738,8 @@ public:
     std::pair<int, int> selectionInOut() const;
     /** @brief Create a mix transition with currently selected clip. If delta = -1, mix with previous clip, +1 with next clip and 0 will check cursor position*/
     Q_INVOKABLE void mixClip(int cid = -1, int delta = 0);
+    Q_INVOKABLE bool canAddCutTransition(int incomingClipId) const;
+    Q_INVOKABLE void chooseCutTransition(int incomingClipId);
     /** @brief Temporarily un/plug a list of clips in timeline. */
     void temporaryUnplug(const QList<int> &clipIds, bool hide);
     /** @brief Import a subtitle file*/

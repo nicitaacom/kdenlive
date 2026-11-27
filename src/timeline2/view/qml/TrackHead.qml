@@ -36,8 +36,8 @@ Rectangle {
     required property int thumbsFormat
     required property int collapsedHeight
     required property int trackTagWidth
+    required property color dividerColor
     readonly property int resizeInProgress: trimInMouseArea.pressed
-    border.width: 1
 
     signal showHeaderMenu()
     signal showTargetMenu(int ix)
@@ -63,26 +63,22 @@ Rectangle {
         }
     }
 
-    //border.color: selected? 'red' : 'transparent'
-    //border.width: selected? 1 : 0
     clip: true
-    state: 'normal'
-    states: [
-        State {
-            name: 'current'
-            when: trackHeadRoot.current
-            PropertyChanges {
-                trackHeadRoot.color: showAudioRecord ? Qt.tint(getTrackColor(isAudio, true), Qt.rgba(1, 0, 0, 0.16)) : selectedTrackColor
-            }
-        },
-        State {
-            when: !trackHeadRoot.current
-            name: 'normal'
-            PropertyChanges {
-                trackHeadRoot.color: showAudioRecord ? Qt.tint(getTrackColor(isAudio, true), Qt.rgba(1, 0, 0, 0.16)) : getTrackColor(isAudio, true)
-            }
-        }
-    ]
+
+    Rectangle {
+        anchors.left: parent.left
+        anchors.right: parent.right
+        anchors.bottom: parent.bottom
+        height: 1
+        color: trackHeadRoot.dividerColor
+    }
+    Rectangle {
+        anchors.top: parent.top
+        anchors.right: parent.right
+        anchors.bottom: parent.bottom
+        width: trackHeadRoot.current ? 2 : 1
+        color: trackHeadRoot.current ? activePalette.highlight : trackHeadRoot.dividerColor
+    }
 
     MouseArea {
         id: headerMouseArea
@@ -266,13 +262,14 @@ Rectangle {
         }
         Label {
             id: trackLed
-            property color bgColor: Qt.darker(trackHeadRoot.color, 0.55)
+            property color bgColor: activePalette.base
             anchors.left: expandButton.right
             font: K.UiUtils.smallestReadableFont
             text: trackHeadRoot.trackTag
             color: activePalette.text
             background: Rectangle {
                 color: trackLed.bgColor
+                radius: 3
             }
             width: trackHeadRoot.trackTagWidth
             height: trackHeadRoot.collapsedHeight - 2
@@ -314,7 +311,7 @@ Rectangle {
                     name: 'inactive'
                     when: !trackHeadRoot.isLocked && !trackHeadRoot.isActive
                     PropertyChanges {
-                        trackLed.bgColor: Qt.darker(trackHeadRoot.color, 0.55)
+                        trackLed.bgColor: activePalette.base
                     }
                 }
             ]
@@ -601,7 +598,7 @@ Rectangle {
     Rectangle {
             id: resizer
             height: Math.round(K.UiUtils.baseSizeMedium/3)
-            color: 'red'
+            color: activePalette.highlight
             opacity: 0
             Drag.active: trimInMouseArea.drag.active
             Drag.proposedAction: Qt.MoveAction

@@ -36,6 +36,7 @@ SPDX-License-Identifier: GPL-3.0-only OR LicenseRef-KDE-Accepted-GPL
 #include <QInputDialog>
 #include <QStandardItemModel>
 #include <QStyledItemDelegate>
+#include <QTabBar>
 #include <QTemporaryFile>
 
 class NoEditDelegate : public QStyledItemDelegate
@@ -62,6 +63,14 @@ ProjectSettings::ProjectSettings(KdenliveDoc *doc, QMap<QString, QString> metada
 {
     setupUi(this);
     tabWidget->setTabBarAutoHide(true);
+    auto *tabs = tabWidget->tabBar();
+    tabs->setExpanding(false);
+    tabs->setDrawBase(false);
+    tabs->setStyleSheet(QStringLiteral(
+        "QTabBar::tab { background: palette(window); border: 1px solid transparent; border-radius: 4px; margin: 0 2px 2px; padding: 5px 12px; }"
+        "QTabBar::tab:hover { background: palette(button); }"
+        "QTabBar::tab:selected { background: palette(button); border-color: palette(midlight); border-bottom-color: palette(highlight); }"
+        "QTabBar::tab:focus { border-color: palette(highlight); }"));
     auto *vbox = new QVBoxLayout;
     vbox->setContentsMargins(0, 0, 0, 0);
     m_pw = new ProfileWidget(this);

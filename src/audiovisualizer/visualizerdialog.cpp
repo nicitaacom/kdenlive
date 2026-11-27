@@ -164,21 +164,6 @@ void VisualizerDialog::buildUi()
     resize(1200, 790);
     setMinimumSize(950, 650);
     setObjectName(QStringLiteral("audioVisualizer"));
-    setStyleSheet(QStringLiteral(
-        "QDialog#audioVisualizer { background: #10141c; color: #eaf0f7; }"
-        "QDialog#audioVisualizer QLabel { color: #d4dce8; }"
-        "QDialog#audioVisualizer QTabWidget::pane { border: 0; }"
-        "QDialog#audioVisualizer QTabBar::tab { background: #1c2430; color: #aab8cb; padding: 10px 16px; border-radius: 6px; margin: 3px; }"
-        "QDialog#audioVisualizer QTabBar::tab:selected { background: #24413f; color: #67edcf; }"
-        "QDialog#audioVisualizer QLineEdit, QDialog#audioVisualizer QComboBox, QDialog#audioVisualizer QPlainTextEdit { background: #171e29; color: #eaf0f7; "
-        "border: 1px solid #344050; border-radius: 6px; padding: 7px; }"
-        "QDialog#audioVisualizer QPushButton { background: #253041; color: #eaf0f7; border: 1px solid #3c4b60; border-radius: 6px; padding: 8px 12px; }"
-        "QDialog#audioVisualizer QPushButton:hover { border-color: #67edcf; }"
-        "QDialog#audioVisualizer QPushButton:disabled { color: #68768b; }"
-        "QDialog#audioVisualizer QPushButton#primary { background: #64e5c6; color: #0d2420; border: 0; font-weight: bold; }"
-        "QDialog#audioVisualizer QSlider::groove:horizontal { height: 4px; background: #344050; border-radius: 2px; }"
-        "QDialog#audioVisualizer QSlider::sub-page:horizontal { background: #64e5c6; }"
-        "QDialog#audioVisualizer QSlider::handle:horizontal { width: 14px; margin: -5px 0; background: #d6fff5; border-radius: 7px; }"));
     auto *root = new QVBoxLayout(this);
     root->setContentsMargins(24, 20, 24, 20);
     root->setSpacing(16);
@@ -217,6 +202,7 @@ void VisualizerDialog::buildUi()
     splitter->addWidget(previewPane);
     m_tabs = new QTabWidget;
     m_tabs->setMinimumWidth(380);
+    m_tabs->setDocumentMode(true);
     splitter->addWidget(m_tabs);
     splitter->setSizes({760, 400});
     auto page = [this](const QString &name) {
@@ -224,7 +210,7 @@ void VisualizerDialog::buildUi()
         scroll->setWidgetResizable(true);
         scroll->setFrameShape(QFrame::NoFrame);
         auto *body = new QWidget;
-        body->setStyleSheet(QStringLiteral("background: #10141c;"));
+        body->setAutoFillBackground(true);
         scroll->setWidget(body);
         auto *layout = new QVBoxLayout(body);
         layout->setSpacing(16);
@@ -386,6 +372,9 @@ void VisualizerDialog::buildUi()
     bottom->addWidget(cancel);
     m_apply = new QPushButton(m_effect ? i18n("Apply changes") : i18n("Create video layer"));
     m_apply->setObjectName(QStringLiteral("primary"));
+    QFont applyFont = m_apply->font();
+    applyFont.setBold(true);
+    m_apply->setFont(applyFont);
     bottom->addWidget(m_apply);
     connect(cancel, &QPushButton::clicked, this, &VisualizerDialog::reject);
     connect(m_apply, &QPushButton::clicked, this, &VisualizerDialog::applyLayer);

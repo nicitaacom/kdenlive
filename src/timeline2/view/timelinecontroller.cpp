@@ -5,6 +5,7 @@
 
 #include "timelinecontroller.h"
 #include "assets/keyframes/model/keyframemodellist.hpp"
+#include "assets/assetpanel.hpp"
 #include "audiomixer/mixermanager.hpp"
 #include "bin/bin.h"
 #include "bin/clipcreator.hpp"
@@ -3967,6 +3968,16 @@ void TimelineController::addEffectToClip(const QString &assetId, int clipId)
     if (m_model->addClipEffect(clipId, assetId).isEmpty()) {
         return;
     }
+    if (assetId == QLatin1String("qtblend")) {
+        // Transform's on-monitor handles need the selected clip visible at the playhead.
+        pCore->monitorManager()->focusProjectMonitor();
+        const int in = m_model->getClipPosition(clipId);
+        const int out = in + m_model->getClipPlaytime(clipId);
+        const int position = pCore->getMonitorPosition();
+        if (position < in || position >= out) {
+            Q_EMIT seeked(in);
+        }
+    }
     // Open clip's effects stack
     auto stack = m_model->getClipEffectStackModel(clipId);
     stack->setActiveEffect(stack->rowCount() - 1);
@@ -5959,6 +5970,58 @@ void TimelineController::mixClip(int cid, int delta)
         }
     }
     m_model->mixClip(cid, QStringLiteral("luma"), delta);
+}
+
+bool TimelineController::canAddCutTransition(int incomingClipId) const
+{
+    if (!m_model || !m_model->isClip(incomingClipId)) {
+        return false;
+    }
+    const int trackId = m_model->getClipTrackId(incomingClipId);
+    const int cut = m_model->getClipPosition(incomingClipId);
+    if (trackId < 0 || cut <= 0) {
+        return false;
+    }
+    const auto track = m_model->getTrackById_const(trackId);
+    if (!track || track->isAudioTrack() || track->isLocked() || m_model->getMixDuration(incomingClipId) > 0) {
+        return false;
+    }
+    const int outgoing = track->getClipByPosition(cut - 1);
+    return outgoing != incomingClipId && m_model->isClip(outgoing) && !m_model->hasClipEndMix(outgoing) &&
+           m_model->getClipPosition(outgoing) + m_model->getClipPlaytime(outgoing) == cut;
+}
+
+void TimelineController::chooseCutTransition(int incomingClipId)
+{
+    if (!canAddCutTransition(incomingClipId)) {
+        return;
+    }
+    const int trackId = m_model->getClipTrackId(incomingClipId);
+    const int cut = m_model->getClipPosition(incomingClipId);
+    const int outgoingClipId = m_model->getTrackById_const(trackId)->getClipByPosition(cut - 1);
+    const QUuid sequence = m_model->uuid();
+    QPointer<TimelineController> self(this);
+    pCore->window()->assetPanel()->showCutTransitions([self, sequence, trackId, cut, outgoingClipId, incomingClipId](const QString &outgoingId,
+                                                                                                                   const QString &incomingId) {
+        if (!self || !self->m_model || self->m_model->uuid() != sequence || !self->canAddCutTransition(incomingClipId) ||
+            self->m_model->getClipPosition(incomingClipId) != cut ||
+            self->m_model->getTrackById_const(trackId)->getClipByPosition(cut - 1) != outgoingClipId) {
+            pCore->displayMessage(i18n("The cut has changed. Choose the transition again."), ErrorMessage);
+            return;
+        }
+        Fun undo = []() { return true; };
+        Fun redo = []() { return true; };
+        int inSegment = -1;
+        if (!TimelineFunctions::requestCutTransition(self->m_model, outgoingClipId, incomingClipId, outgoingId, incomingId, undo, redo, &inSegment)) {
+            pCore->displayMessage(i18n("Could not add the transition at this cut."), ErrorMessage);
+            return;
+        }
+        pCore->pushUndo(undo, redo, i18n("Add transition"));
+        self->showAsset(inSegment);
+        pCore->window()->raiseCutTransitionStack();
+        pCore->monitorManager()->refreshProjectMonitor(true);
+    });
+    pCore->window()->raiseCutTransitionStack();
 }
 
 void TimelineController::temporaryUnplug(const QList<int> &clipIds, bool hide)

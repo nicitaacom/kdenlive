@@ -7,7 +7,10 @@
 #include "test_utils.hpp"
 // test specific headers
 #include "doc/kdenlivedoc.h"
+#include "jobs/audiolevels/generators.h"
+#include "timeline2/view/qml/timelinewaveform.h"
 #include "transitions/transitionsrepository.hpp"
+#include <QPainter>
 #include <QUndoGroup>
 #include <mlt++/MltFilter.h>
 
@@ -41,6 +44,7 @@ TEST_CASE("Track volume shares the mixer filter and supports gesture undo", "[Tr
     REQUIRE(service.filter_count() == filtersBefore + 1);
     REQUIRE(effect.get_double("level") == Approx(3.));
     REQUIRE(timeline->data(ix, TimelineModel::TrackVolumeRole).toDouble() == Approx(-12.));
+    REQUIRE(timeline->data(ix, TimelineModel::AudioWaveformFiltersRole).toList().size() == 1);
     REQUIRE(undoStack->count() == commandsBefore);
     timeline->commitTrackVolume(audioTrack, 0.);
     REQUIRE(undoStack->count() == commandsBefore + 1);
@@ -60,6 +64,73 @@ TEST_CASE("Track volume shares the mixer filter and supports gesture undo", "[Tr
     REQUIRE(timeline->setTrackVolume(audioTrack, -200.));
     REQUIRE(track->volume() == Approx(-100.));
     service.detach(effect);
+    pCore->projectManager()->closeCurrentDocument(false, false);
+}
+
+TEST_CASE("Timeline waveform preserves volume ratios and applies animated gain", "[TrackModel][Audio]")
+{
+    // Exercise both the per-pixel peak renderer and the magnified waveform.
+    const int scale = GENERATE(1, 16);
+    auto undoStack = std::make_shared<DocUndoStack>(nullptr);
+    KdenliveDoc document(undoStack);
+    pCore->projectManager()->testSetDocument(&document);
+    auto timeline = KdenliveTests::createTimelineModel(document.uuid(), undoStack);
+    KdenliveTests::finishTimelineConstruct(timeline);
+    pCore->projectManager()->testSetActiveTimeline(timeline);
+    auto binModel = pCore->projectItemModel();
+    constexpr int frames = 24;
+    constexpr int sourcePeak = 16384;
+    const QString binId = KdenliveTests::createProducerWithSound(pCore->getProjectProfile(), binModel, frames);
+    auto producer = binModel->getClipByBinID(binId)->originalProducer();
+    auto *levels = new QVector<int16_t>(frames * AUDIOLEVELS_POINTS_PER_FRAME, sourcePeak);
+    producer->set("_kdenlive:audio0", levels, 0, [](void *data) { delete static_cast<QVector<int16_t> *>(data); });
+    producer->set("_kdenlive:audio_max0", sourcePeak);
+
+    TimelineWaveform waveform;
+    waveform.setHeight(80);
+    waveform.setProperty("binId", binId);
+    waveform.setProperty("isOpaque", true);
+    waveform.setProperty("waveOutPoint", frames);
+    waveform.setProperty("bgColorEven", QColor(Qt::black));
+    waveform.setProperty("fgColorEven", QColor(Qt::white));
+
+    waveform.setWidth(frames * scale);
+    waveform.setProperty("scaleFactor", scale);
+    auto brightHeight = [&waveform, scale](int frame) {
+        QImage image(int(waveform.width()), int(waveform.height()), QImage::Format_RGB32);
+        image.fill(Qt::black);
+        QPainter painter(&image);
+        waveform.paint(&painter);
+        int count = 0;
+        for (int y = 0; y < image.height(); ++y) {
+            if (qRed(image.pixel(frame * scale, y)) > 200) {
+                ++count;
+            }
+        }
+        return count;
+    };
+    REQUIRE(brightHeight(4) == Approx(40).margin(2));
+    waveform.setProperty("gain", 0.5);
+    REQUIRE(brightHeight(4) == Approx(20).margin(2));
+    waveform.setProperty("gain", 0.01);
+    REQUIRE(brightHeight(4) <= 1);
+    waveform.setProperty("normalize", true);
+    REQUIRE(brightHeight(4) <= 1);
+    waveform.setProperty("gain", 0.5);
+    REQUIRE(brightHeight(4) == Approx(40).margin(2));
+    waveform.setProperty("muted", true);
+    REQUIRE(brightHeight(4) == 0);
+
+    waveform.setProperty("muted", false);
+    waveform.setProperty("gain", 1.);
+    waveform.setProperty("normalize", false);
+    const QVariantMap effect{{QStringLiteral("in"), 0},
+                             {QStringLiteral("out"), frames - 1},
+                             {QStringLiteral("length"), frames},
+                             {QStringLiteral("level"), QByteArray("0=0;12=-40")}};
+    waveform.setProperty("clipFilters", QVariantList{effect});
+    REQUIRE(brightHeight(1) > brightHeight(6));
+    REQUIRE(brightHeight(16) <= 1);
     pCore->projectManager()->closeCurrentDocument(false, false);
 }
 

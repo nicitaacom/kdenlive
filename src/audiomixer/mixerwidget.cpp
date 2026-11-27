@@ -15,8 +15,11 @@
 #include "mlt++/MltEvent.h"
 #include "mlt++/MltFilter.h"
 #include "mlt++/MltTractor.h"
+#include "utils/colorcontrast.h"
 #include "utils/styledspinbox.hpp"
 
+#include <KColorScheme>
+#include <KColorUtils>
 #include <KDualAction>
 #include <KLocalizedString>
 #include <KSqueezedTextLabel>
@@ -131,7 +134,7 @@ void MixerWidget::buildUI(Mlt::Tractor *service, const QString &trackName)
     setMaximumWidth(qMax(minimumWidth(), m_audioMeterWidget->maximumWidth() + m_volumeSlider->width() + 1));
     updateGeometry();
 
-    QPalette pal = palette();
+    QPalette pal;
     pal.setColor(QPalette::Window, getMixerBackgroundColor());
     setAutoFillBackground(true);
     setPalette(pal);
@@ -490,12 +493,24 @@ void MixerWidget::setupConnections()
         });
     }
     connect(pCore.get(), &Core::updatePalette, this, [this]() {
-        qDebug() << ":::: UPDATE PALETTE: " << getMixerBackgroundColor();
-
-        // Update all widgets were we customizing the palette or stylesheet
         QPalette mixerPalette = qApp->palette();
         mixerPalette.setColor(QPalette::Window, getMixerBackgroundColor());
         setPalette(mixerPalette);
+        for (auto *label : findChildren<QLabel *>()) {
+            label->setPalette(mixerPalette);
+        }
+        for (auto *slider : findChildren<QSlider *>()) {
+            slider->setPalette(mixerPalette);
+        }
+        for (auto *button : findChildren<QToolButton *>()) {
+            button->setPalette(mixerPalette);
+        }
+        m_volumeSpin->setNeutralPosition(NEUTRAL_VOLUME);
+        if (m_balanceSpin) {
+            m_balanceSpin->setNeutralPosition(NEUTRAL_BALANCE);
+        }
+        m_audioMeterWidget->setPalette(mixerPalette);
+        m_audioMeterWidget->refreshPixmap();
 
         updateTrackLabelStyle();
         update();
@@ -554,33 +569,25 @@ void MixerWidget::setMute(bool mute)
 
 void MixerWidget::updateTrackLabelStyle()
 {
-    QString style;
-    bool isDarkTheme = palette().color(QPalette::Window).lightness() < palette().color(QPalette::WindowText).lightness();
-    QColor borderColor = isDarkTheme ? palette().color(QPalette::Light).lighter(120) : palette().color(QPalette::Dark).darker(120);
-
-    // Default: neutral background, normal text, underline in text color
-    QString bg = QString("background-color: %1;").arg(palette().color(QPalette::Window).name(QColor::HexArgb));
-    QString text = QString("color: %1;").arg(palette().color(QPalette::WindowText).name(QColor::HexArgb));
-    QString underline = QString("border-bottom: 3px solid %1;").arg(palette().color(QPalette::WindowText).name(QColor::HexArgb));
-
-    QString colorCode;
+    const QPalette colors = qApp->palette();
+    const KColorScheme scheme(colors.currentColorGroup(), KColorScheme::Window);
+    const QColor surface = colors.button().color();
+    const QColor foreground = colors.buttonText().color();
+    QColor status;
     if (m_recording) {
-        colorCode = isDarkTheme ? "#c62828" : "#b71c1c"; // Darker red for light theme
+        status = scheme.foreground(KColorScheme::NegativeText).color();
     } else if (m_monitor && m_monitor->isChecked()) {
-        colorCode = isDarkTheme ? "#1976d2" : "#0d47a1"; // Darker blue for light theme
+        status = colors.highlight().color();
     } else if (m_muteAction->isActive()) {
-        colorCode = isDarkTheme ? "#ef6c00" : "#e65100"; // Darker orange for light theme
+        status = scheme.foreground(KColorScheme::NeutralText).color();
     } else if (m_solo && m_solo->isChecked()) {
-        colorCode = isDarkTheme ? "#388e3c" : "#1b5e20"; // Darker green for light theme
+        status = scheme.foreground(KColorScheme::PositiveText).color();
     }
-
-    if (!colorCode.isEmpty()) {
-        text = QString("color: %1;").arg(colorCode);
-        underline = QString("border-bottom: 3px solid %1;").arg(colorCode);
-    }
-
-    style = QString("%1 %2 padding: 2px; margin: 0; border: 1px solid %3; %4").arg(bg).arg(text).arg(borderColor.name(QColor::HexArgb)).arg(underline);
-    m_trackLabel->setStyleSheet(style);
+    const QColor background = status.isValid() ? KColorUtils::mix(surface, status, 0.16) : surface;
+    const QColor line = KColorUtils::mix(background, foreground, 0.2);
+    const QColor text = ColorContrast::readableTextColor(background, foreground);
+    m_trackLabel->setStyleSheet(QStringLiteral("background: %1; color: %2; padding: 2px; border: 1px solid %3; border-bottom: 2px solid %4;")
+                                    .arg(background.name(), text.name(), line.name(), (status.isValid() ? status : line).name()));
 }
 
 void MixerWidget::updateAudioLevel(int pos)
@@ -765,7 +772,7 @@ QColor MixerWidget::getMixerBackgroundColor()
 void MixerWidget::setBackgroundColor(QPalette::ColorRole role)
 {
     m_backgroundColorRole = role;
-    QPalette pal = palette();
+    QPalette pal;
     pal.setColor(QPalette::Window, getMixerBackgroundColor());
     setPalette(pal);
 }

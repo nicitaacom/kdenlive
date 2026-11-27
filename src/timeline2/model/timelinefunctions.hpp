@@ -40,6 +40,9 @@ struct TimelineFunctions
     static bool requestClipCut(std::shared_ptr<TimelineItemModel> timeline, int clipId, int position);
     /** @brief This is the same function, except that it accumulates undo/redo */
     static bool requestClipCut(const std::shared_ptr<TimelineItemModel> &timeline, int clipId, int position, Fun &undo, Fun &redo);
+    /** @brief Apply a paired native preset around an adjacent cut as one undoable edit. */
+    static bool requestCutTransition(const std::shared_ptr<TimelineItemModel> &timeline, int outgoingClip, int incomingClip,
+                                     const QString &outgoingPreset, const QString &incomingPreset, Fun &undo, Fun &redo, int *incomingSegment = nullptr);
     /** @brief This is the same function, except that it accumulates undo/redo and do not deal with groups. Do not call directly */
     static bool processClipCut(const std::shared_ptr<TimelineItemModel> &timeline, int clipId, int position, int &newId, Fun &undo, Fun &redo);
 

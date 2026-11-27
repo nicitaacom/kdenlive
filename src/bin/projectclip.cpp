@@ -2807,7 +2807,8 @@ void ProjectClip::setRating(uint rating)
 int16_t ProjectClip::getAudioMax(const int streamIdx) const
 {
     const QString key = QStringLiteral("_kdenlive:audio_max%1").arg(streamIdx);
-    if (m_masterProducer->property_exists(key.toUtf8().constData())) {
+    QReadLocker lock(&m_producerLock);
+    if (m_masterProducer && m_masterProducer->property_exists(key.toUtf8().constData())) {
         return m_masterProducer->get_int(key.toUtf8().constData());
     }
     return std::numeric_limits<int16_t>::max();
@@ -2815,13 +2816,19 @@ int16_t ProjectClip::getAudioMax(const int streamIdx) const
 
 QVector<int16_t> ProjectClip::audioFrameCache(const int streamIdx) const
 {
-    const QString key = QStringLiteral("_kdenlive:audio%1").arg(streamIdx);
-    if (m_masterProducer->property_exists(key.toUtf8().constData())) {
-        const auto audioData = *static_cast<QVector<int16_t> *>(m_masterProducer->get_data(key.toUtf8().constData()));
-        return audioData;
+    const auto key = QStringLiteral("_kdenlive:audio%1").arg(streamIdx).toUtf8();
+    QReadLocker lock(&m_producerLock);
+    QVector<int16_t> levels;
+    if (m_masterProducer) {
+        // The audio job can replace the stored vector while we take a shared copy.
+        m_masterProducer->lock();
+        const auto *cached = static_cast<const QVector<int16_t> *>(m_masterProducer->get_data(key.constData()));
+        if (cached) {
+            levels = *cached;
+        }
+        m_masterProducer->unlock();
     }
-    qWarning() << "Audio levels not found for bin" << m_binId << ", STREAM: " << streamIdx << ", TYPE: " << m_clipType;
-    return {};
+    return levels;
 }
 
 void ProjectClip::setClipStatus(FileStatus::ClipStatus status)

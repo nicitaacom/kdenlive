@@ -1,0 +1,18 @@
+<?xml version="1.0"?>
+<!DOCTYPE kpartgui>
+<effect xmlns="https://www.kdenlive.org" tag="kdenlive_region_blur" id="blur_area" type="video">
+    <name>Blur Area</name>
+    <description>Apply Gaussian blur or pixelation inside an adjustable rectangle. Draw or resize the region on the monitor.</description>
+    <author>Kdenlive</author>
+    <parameter type="animatedrect" name="region_rect" default="37.5% 37.5% 25% 25%" opacity="false">
+        <name>Blur region</name>
+    </parameter>
+    <parameter type="list" name="region_mode" default="0" paramlist="0;1">
+        <name>Blur mode</name>
+        <paramlistdisplay>Gaussian blur,Pixelation</paramlistdisplay>
+    </parameter>
+    <parameter type="constant" name="region_strength" min="1" max="200" default="24">
+        <name>Strength</name>
+    </parameter>
+    <parameter type="fixed" name="region_filter" default="avfilter.gblur" value="avfilter.gblur" />
+</effect>

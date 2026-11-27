@@ -161,6 +161,8 @@ public:
     void raiseMixer(bool raise = true);
     /** @brief Open the effect stack after explicitly adding an effect. */
     void raiseEffectStack();
+    void raiseCutTransitionStack();
+    AssetPanel *assetPanel() const { return m_assetPanel; }
 
     /** @brief Raise (show) the project bin
      * @param unconditionally if false, we won't raise the bin if docked with the project monitor */

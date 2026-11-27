@@ -2,6 +2,7 @@
 # SPDX-FileCopyrightText: Kdenlive contributors
 
 install(FILES
+    KdenliveModern.colors
     WN8DarkGreen.colors
     WN8DarkOrange.colors
     WN8DarkPurple.colors

@@ -19,6 +19,7 @@ SPDX-License-Identifier: GPL-3.0-only OR LicenseRef-KDE-Accepted-GPL
 #include "core.h"
 #include "dialogs/clipcreationdialog.h"
 #include "dialogs/clipjobmanager.h"
+#include "dialogs/commandsearch.h"
 #include "dialogs/renderwidget.h"
 #include "dialogs/settings/kdenlivesettingsdialog.h"
 #include "dialogs/subtitleedit.h"
@@ -100,6 +101,7 @@ SPDX-License-Identifier: GPL-3.0-only OR LicenseRef-KDE-Accepted-GPL
 #include <KActionMenu>
 #include <KColorScheme>
 #include <KColorSchemeMenu>
+#include <KColorUtils>
 #include <KConfigDialog>
 #include <KCoreAddons>
 #include <KDualAction>
@@ -126,6 +128,7 @@ SPDX-License-Identifier: GPL-3.0-only OR LicenseRef-KDE-Accepted-GPL
 #include <QDialogButtonBox>
 #include <QFileDialog>
 #include <QInputDialog>
+#include <QLineEdit>
 #include <QMenu>
 #include <QMenuBar>
 #include <QProxyStyle>
@@ -293,10 +296,10 @@ void MainWindow::init()
     ctnLay->addWidget(m_timelineTabs);
 
     // Timeline dock
-    const QSize firstWindowSize = mainDockWindow->size();
     m_timelineDock = addDock(i18n("Timeline"), QStringLiteral("timeline"), m_timelineToolBarContainer, KDDockWidgets::Location_OnBottom, nullptr);
 
     // Project bin
+    pCore->bin()->searchLine()->setTextMargins(3, 0, 3, 0);
     m_projectBinDock = addDock(i18n("Project Bin"), QStringLiteral("project_bin"), pCore->bin(), KDDockWidgets::Location_OnTop, m_timelineDock);
     m_googleDriveDock = addDock(i18n("Google Drive"), QStringLiteral("google_drive"), new GoogleDriveBrowser(this), KDDockWidgets::Location_None, m_projectBinDock);
 
@@ -409,9 +412,8 @@ void MainWindow::init()
     connect(onlineResources, &ResourceWidget::addClip, this, &MainWindow::slotAddProjectClip);
     connect(onlineResources, &ResourceWidget::addLicenseInfo, this, &MainWindow::slotAddTextNote);
 
-    const QSize stackSize(firstWindowSize.width() * 0.3, 0);
     m_effectStackDock =
-        addDock(i18n("Effect/Composition Stack"), QStringLiteral("effect_stack"), m_assetPanel, KDDockWidgets::Location_OnRight, m_timelineDock, stackSize);
+        addDock(i18n("Effect/Composition Stack"), QStringLiteral("effect_stack"), m_assetPanel, KDDockWidgets::Location_None, m_projectBinDock);
     connect(pCore.get(), &Core::requestShowBinEffectStack, m_assetPanel, &AssetPanel::showEffectStack, Qt::QueuedConnection);
     connect(m_assetPanel, &AssetPanel::doSplitEffect, m_projectMonitor, &Monitor::slotSwitchCompare);
     connect(m_assetPanel, &AssetPanel::doSplitBinEffect, m_clipMonitor, &Monitor::slotSwitchCompare);
@@ -596,6 +598,13 @@ void MainWindow::init()
                 child->setVisible(false);
             }
         }
+        connect(stylesAction->menu(), &QMenu::triggered, this, [] {
+            // KStyleManager replaces the application style when the choice changes.
+            QTimer::singleShot(0, qApp, [] {
+                applyUiDensity(KdenliveSettings::uiDensity());
+                ensureApplicationTextContrast(qApp);
+            });
+        });
     }
     addAction(QStringLiteral("styles_menu"), stylesAction);
 
@@ -871,7 +880,8 @@ void MainWindow::init()
     connect(separate_channels, &QAction::triggered, this, &MainWindow::slotSeparateAudioChannel);
     timelineHeadersMenu->addAction(separate_channels);
 
-    QAction *normalize_channels = new QAction(QIcon(), i18n("Normalize Audio Thumbnails"), this);
+    QAction *normalize_channels = new QAction(QIcon(), i18n("Normalize Source Waveform Peaks"), this);
+    normalize_channels->setToolTip(i18n("Scale each source to its loudest peak before applying clip and track volume."));
     normalize_channels->setCheckable(true);
     normalize_channels->setChecked(KdenliveSettings::normalizechannels());
     normalize_channels->setData("normalize_channels");
@@ -1057,6 +1067,25 @@ void MainWindow::finishUiSetup()
 {
     m_floatingDockWindows = new FloatingDockWindows(this);
     pCore->restoreLayout();
+    KConfigGroup effectDockConfig(KSharedConfig::openConfig(), "Effect Stack");
+    if (!effectDockConfig.readEntry("binTabPlacementInitialized", false)) {
+        // Older saved layouts can place the stack in a separate panel. Move it
+        // once, then allow the user to rearrange or close either dock normally.
+        const bool binWasOpen = m_projectBinDock->isOpen();
+        const bool stackWasOpen = m_effectStackDock->isOpen();
+        if (!binWasOpen) {
+            m_projectBinDock->open();
+        }
+        if (!stackWasOpen || m_effectStackDock->parent() != m_projectBinDock->parent()) {
+            m_projectBinDock->addDockWidgetAsTab(m_effectStackDock,
+                stackWasOpen ? KDDockWidgets::InitialVisibilityOption::PreserveCurrentTab
+                             : KDDockWidgets::InitialVisibilityOption::StartHidden);
+        }
+        if (!binWasOpen) {
+            m_projectBinDock->close();
+        }
+        effectDockConfig.writeEntry("binTabPlacementInitialized", true);
+    }
     KConfigGroup driveConfig(KSharedConfig::openConfig(), "Google Drive");
     if (!driveConfig.readEntry("dockInitialized", false)) {
         // Older saved layouts do not know this dock. Introduce it beside the
@@ -1542,6 +1571,9 @@ QAction *MainWindow::addAction(const QString &name, const QString &text, const Q
 
 void MainWindow::setupActions()
 {
+    QAction *globalSearch = new QAction(QIcon::fromTheme(QStringLiteral("edit-find")), i18n("Search Kdenlive…"), this);
+    addAction(QStringLiteral("global_search"), globalSearch, QKeySequence(Qt::CTRL | Qt::Key_K));
+    connect(globalSearch, &QAction::triggered, this, [this]() { (new CommandSearch(this))->open(); });
     // create edit mode buttons
     // TODO: remove icon check ones we require KF > 6.1
     QString normalEditIconName =
@@ -1986,16 +2018,6 @@ void MainWindow::setupActions()
             KdenliveSettings::setAudiothumbnails(true);
         }
         m_buttonAudioThumbs->setChecked(true);
-        if (!KdenliveSettings::normalizechannels()) {
-            KdenliveSettings::setNormalizechannels(true);
-            const auto actions = findChildren<QAction *>();
-            for (QAction *action : actions) {
-                if (action->data().toString() == QLatin1String("normalize_channels")) {
-                    QSignalBlocker blocker(action);
-                    action->setChecked(true);
-                }
-            }
-        }
         if (pCore->bin()) {
             pCore->bin()->checkAudioThumbs();
         }
@@ -4958,25 +4980,22 @@ void MainWindow::applyToolMessageStyling()
         return;
     }
 
-    KColorScheme scheme(QApplication::palette().currentColorGroup());
-
+    const QPalette palette = qApp->palette();
+    const KColorScheme scheme(palette.currentColorGroup());
+    const QColor window = palette.window().color();
+    QColor background = window;
     switch (m_currentEditMode) {
     case TimelineMode::InsertEdit:
-        // Use a red color from the palette for insert mode
-        m_trimLabel->setStyleSheet(QStringLiteral("QLabel { padding-left: 2; padding-right: 2; background-color :%1; }")
-                                       .arg(scheme.foreground(KColorScheme::NegativeText).color().name()));
+        background = KColorUtils::mix(window, scheme.foreground(KColorScheme::NegativeText).color(), 0.18);
         break;
     case TimelineMode::OverwriteEdit:
-        // Use a green color from the palette for overwrite mode
-        m_trimLabel->setStyleSheet(QStringLiteral("QLabel { padding-left: 2; padding-right: 2; background-color :%1; }")
-                                       .arg(scheme.foreground(KColorScheme::PositiveText).color().name()));
+        background = KColorUtils::mix(window, scheme.foreground(KColorScheme::PositiveText).color(), 0.18);
         break;
     default:
-        // Use normal window background color for normal edit mode
-        m_trimLabel->setStyleSheet(
-            QStringLiteral("QLabel { padding-left: 2; padding-right: 2; background-color :%1; }").arg(QApplication::palette().window().color().name()));
         break;
     }
+    const QColor text = ColorContrast::readableTextColor(background, palette.windowText().color());
+    m_trimLabel->setStyleSheet(QStringLiteral("QLabel { padding: 0 2px; background: %1; color: %2; }").arg(background.name(), text.name()));
 }
 
 void MainWindow::applyZoomLevelButtonStyling()
@@ -4985,10 +5004,15 @@ void MainWindow::applyZoomLevelButtonStyling()
         return;
     }
 
-    m_statusZoomLevelButton->setStyleSheet(
-        QStringLiteral("QPushButton { padding: 2px; background-color: rgba(255, 0, 0, 0.25); border: none; border-radius: 4px; } "
-                       "QPushButton:hover { border: 1px solid palette(highlight); } "
-                       "QPushButton:disabled { color: palette(text); background-color: transparent; }"));
+    const QPalette palette = qApp->palette();
+    const QColor accent = palette.highlight().color();
+    const QColor background = KColorUtils::mix(palette.button().color(), accent, 0.14);
+    const QColor text = ColorContrast::readableTextColor(background, palette.buttonText().color());
+    m_statusZoomLevelButton->setStyleSheet(QStringLiteral(
+        "QPushButton { padding: 1px 2px; background: %1; color: %2; border: 1px solid transparent; border-radius: 4px; } "
+        "QPushButton:hover, QPushButton:focus { border-color: %3; } "
+        "QPushButton:disabled { color: %4; background: transparent; }")
+                                               .arg(background.name(), text.name(), accent.name(), palette.windowText().color().name()));
 }
 
 void MainWindow::slotRemoveFocus()
@@ -5244,6 +5268,17 @@ void MainWindow::raiseEffectStack()
     m_effectStackDock->setAsCurrentTab();
 }
 
+void MainWindow::raiseCutTransitionStack()
+{
+    // A closed dock can retain a placeholder from an older layout. Attach it
+    // explicitly when opening the cut picker instead of reopening that location.
+    m_projectBinDock->open();
+    if (!m_effectStackDock->isOpen() || m_effectStackDock->parent() != m_projectBinDock->parent()) {
+        m_projectBinDock->addDockWidgetAsTab(m_effectStackDock);
+    }
+    m_effectStackDock->setAsCurrentTab();
+}
+
 void MainWindow::raiseMixer(bool raise)
 {
     if (m_mixerDock) {
@@ -5466,33 +5501,21 @@ void MainWindow::slotGrabItem()
 
 void MainWindow::slotAudioZoomIn()
 {
-    if (KdenliveSettings::normalizechannels()) {
-        KdenliveSettings::setNormalizechannels(false);
-    }
     if (KdenliveSettings::waveformScaler() < 5) {
         KdenliveSettings::setWaveformScaler(KdenliveSettings::waveformScaler() * 2);
     }
-    slotNormalizeAudioChannel(true);
 }
 
 void MainWindow::slotAudioZoomOut()
 {
-    if (KdenliveSettings::normalizechannels()) {
-        KdenliveSettings::setNormalizechannels(false);
-    }
     if (KdenliveSettings::waveformScaler() > 1) {
         KdenliveSettings::setWaveformScaler(KdenliveSettings::waveformScaler() / 2);
     }
-    slotNormalizeAudioChannel(true);
 }
 
 void MainWindow::slotAudioZoomReset()
 {
-    if (KdenliveSettings::normalizechannels()) {
-        KdenliveSettings::setNormalizechannels(false);
-    }
     KdenliveSettings::setWaveformScaler(1);
-    slotNormalizeAudioChannel(true);
 
     // Close the audio thumbs menu when reset is clicked
     if (m_audioThumbsMenu && m_audioThumbsMenu->isVisible()) {
@@ -5502,15 +5525,11 @@ void MainWindow::slotAudioZoomReset()
 
 void MainWindow::slotAudioZoomCycle()
 {
-    if (KdenliveSettings::normalizechannels()) {
-        KdenliveSettings::setNormalizechannels(false);
-    }
     if (KdenliveSettings::waveformScaler() < 5) {
         KdenliveSettings::setWaveformScaler(KdenliveSettings::waveformScaler() * 2);
     } else {
         KdenliveSettings::setWaveformScaler(1);
     }
-    slotNormalizeAudioChannel(true);
 }
 
 void MainWindow::updateAudioWaveformActionIcon()
@@ -5802,14 +5821,37 @@ bool MainWindow::eventFilter(QObject *object, QEvent *event)
         }
         break;
     case QEvent::ApplicationPaletteChange: {
+        const QPalette applicationPalette = qApp->palette();
+        setPalette(applicationPalette);
+        // Docks can be reparented into separate widget trees by KDDockWidgets.
+        // Refresh the editing surfaces at their roots when the scheme changes.
+        mainDockWindow->setPalette(applicationPalette);
+        if (auto *dockBar = findChild<QMenuBar *>(QStringLiteral("dockMenuBar"))) {
+            dockBar->setPalette(applicationPalette);
+        }
+        for (auto *toolbar : findChildren<QToolBar *>()) {
+            toolbar->setPalette(applicationPalette);
+            for (auto *control : toolbar->findChildren<QWidget *>(QString(), Qt::FindDirectChildrenOnly)) {
+                control->setPalette(applicationPalette);
+            }
+        }
+        statusBar()->setPalette(applicationPalette);
+        for (auto *label : statusBar()->findChildren<QLabel *>()) {
+            label->setPalette(applicationPalette);
+        }
+        for (QWidget *panel : {static_cast<QWidget *>(m_effectList2), static_cast<QWidget *>(m_compositionList), static_cast<QWidget *>(m_assetPanel)}) {
+            if (panel) {
+                panel->setPalette(applicationPalette);
+            }
+        }
         if (m_clipMonitor) {
-            m_clipMonitor->setPalette(qApp->palette());
+            m_clipMonitor->setPalette(applicationPalette);
         }
         if (m_projectMonitor) {
-            m_projectMonitor->setPalette(qApp->palette());
+            m_projectMonitor->setPalette(applicationPalette);
         }
         if (m_timelineTabs) {
-            m_timelineTabs->setPalette(qApp->palette());
+            m_timelineTabs->setPalette(applicationPalette);
             if (getCurrentTimeline() && getCurrentTimeline()->controller()) {
                 getCurrentTimeline()->controller()->resetView();
             }
@@ -5821,8 +5863,12 @@ bool MainWindow::eventFilter(QObject *object, QEvent *event)
             auto tab_bar = static_cast<KDDockWidgets::QtWidgets::TabBar *>(group->tabBar()->view());
             if (QProxyStyle *style = qobject_cast<QProxyStyle *>(tab_bar->style())) {
                 style->setBaseStyle(QStyleFactory::create(qApp->style()->name()));
-                tab_bar->setPalette(qApp->palette());
             }
+            tab_bar->setPalette(applicationPalette);
+            for (auto *scrollButton : tab_bar->findChildren<QToolButton *>(QString(), Qt::FindDirectChildrenOnly)) {
+                scrollButton->setPalette(applicationPalette);
+            }
+            tab_bar->update();
         }
 
         Q_EMIT pCore->updatePalette();

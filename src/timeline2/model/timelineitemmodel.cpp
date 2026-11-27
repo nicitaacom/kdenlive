@@ -26,9 +26,33 @@
 #include <QFileInfo>
 #include <cmath>
 #include <mlt++/MltField.h>
+#include <mlt++/MltFilter.h>
 #include <mlt++/MltProfile.h>
 #include <mlt++/MltTractor.h>
 #include <mlt++/MltTransition.h>
+
+namespace
+{
+// Copy the settings used by the waveform. The Qt Quick render thread never reads live effects.
+void appendWaveformFilters(Mlt::Producer &producer, int length, QVariantList &filters)
+{
+    for (int i = 0; i < producer.filter_count(); ++i) {
+        std::unique_ptr<Mlt::Filter> filter(producer.filter(i));
+        if (qstrcmp(filter->get("mlt_service"), "volume") != 0 || filter->get_int("disable") || filter->get_int("internal_added") == 237) {
+            continue;
+        }
+        const int in = filter->get_in();
+        const int out = filter->get_out();
+        filters.push_back(QVariantMap{{QStringLiteral("in"), in},
+                                      {QStringLiteral("out"), out},
+                                      {QStringLiteral("length"), out > 0 ? out - in + 1 : length},
+                                      {QStringLiteral("level"), QString::fromUtf8(filter->get("level"))},
+                                      {QStringLiteral("gain"), QString::fromUtf8(filter->get("gain"))},
+                                      {QStringLiteral("end"), QString::fromUtf8(filter->get("end"))},
+                                      {QStringLiteral("maxGain"), QString::fromUtf8(filter->get("max_gain"))}});
+    }
+}
+}
 
 #ifdef CRASH_AUTO_TEST
 #ifdef __GNUC__
@@ -303,6 +327,7 @@ QHash<int, QByteArray> TimelineItemModel::roleNames() const
     roles[ThumbsFormatRole] = "thumbsFormat";
     roles[AudioRecordRole] = "audioRecord";
     roles[TrackVolumeRole] = "trackVolume";
+    roles[AudioWaveformFiltersRole] = "audioWaveformFilters";
     roles[TrackActiveRole] = "trackActive";
     roles[EffectNamesRole] = "effectNames";
     roles[EffectsEnabledRole] = "isStackEnabled";
@@ -362,6 +387,19 @@ QVariant TimelineItemModel::data(const QModelIndex &index, int role) const
             return clip->audioChannels();
         case AudioStreamRole:
             return clip->audioStream();
+        case AudioWaveformFiltersRole: {
+            QVariantList filters;
+            if (clip->canBeAudio()) {
+                auto producer = clip->getProducer();
+                auto &source = producer->parent();
+                const int length = source.get_playtime();
+                appendWaveformFilters(source, length, filters);
+                if (producer->get_service() != source.get_service()) {
+                    appendWaveformFilters(*producer, length, filters);
+                }
+            }
+            return filters;
+        }
         case AudioMultiStreamRole:
             return clip->audioMultiStream();
         case AudioStreamIndexRole:
@@ -472,6 +510,12 @@ QVariant TimelineItemModel::data(const QModelIndex &index, int role) const
         }
         case TrackVolumeRole:
             return getTrackById_const(id)->volume();
+        case AudioWaveformFiltersRole: {
+            QVariantList filters;
+            auto *track = getTrackById_const(id)->getTrackService();
+            appendWaveformFilters(*track, track->get_playtime(), filters);
+            return filters;
+        }
         case EffectNamesRole: {
             return getTrackById_const(id)->effectNames();
         }

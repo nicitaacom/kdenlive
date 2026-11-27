@@ -43,6 +43,7 @@ SPDX-License-Identifier: GPL-3.0-only OR LicenseRef-KDE-Accepted-GPL
 #include "timeline2/view/timelinecontroller.h"
 #include "timeline2/view/timelinewidget.h"
 #include "transitions/transitionsrepository.hpp"
+#include "utils/colorcontrast.h"
 
 #include "KLocalizedString"
 #include <QFile>
@@ -2549,6 +2550,12 @@ void Monitor::slotShowEffectScene(SceneType::MonitorSceneType sceneType, bool te
     if (m_trimmingbar->isVisible()) {
         return;
     }
+    if (m_id == Kdenlive::ProjectMonitor && (sceneType == SceneType::MonitorSceneRotatedGeometry || sceneType == SceneType::MonitorSceneGeometry ||
+                                               m_lastMonitorSceneType == SceneType::MonitorSceneRotatedGeometry || m_lastMonitorSceneType == SceneType::MonitorSceneGeometry)) {
+        if (Monitor *visibleMonitor = m_monitorManager->timelineMonitor(); visibleMonitor && visibleMonitor != this) {
+            visibleMonitor->slotShowEffectScene(sceneType, temporary, sceneData);
+        }
+    }
     if (sceneType == SceneType::MonitorSceneNone) {
         // We just want to revert to normal scene
         if (m_qmlManager->sceneType() == SceneType::MonitorSceneSplit || m_qmlManager->sceneType() == SceneType::MonitorSceneDefault) {
@@ -2571,6 +2578,11 @@ void Monitor::slotShowEffectScene(SceneType::MonitorSceneType sceneType, bool te
 
 void Monitor::setUpEffectGeometry(const QVariantList &list, const QVariantList &types, const QVariantList &keyframes, const QRect &box)
 {
+    if (m_id == Kdenlive::ProjectMonitor && (m_lastMonitorSceneType == SceneType::MonitorSceneRotatedGeometry || m_lastMonitorSceneType == SceneType::MonitorSceneGeometry)) {
+        if (Monitor *visibleMonitor = m_monitorManager->timelineMonitor(); visibleMonitor && visibleMonitor != this) {
+            visibleMonitor->setUpEffectGeometry(list, types, keyframes, box);
+        }
+    }
     QQuickItem *root = m_glMonitor->rootObject();
     if (!root) {
         return;
@@ -2591,6 +2603,11 @@ void Monitor::setUpEffectGeometry(const QVariantList &list, const QVariantList &
 
 void Monitor::setUpEffectGeometry(const QRect &r, const QVariantList &list, const QVariantList &types, const QVariantList &keyframes, const QRect &box)
 {
+    if (m_id == Kdenlive::ProjectMonitor && (m_lastMonitorSceneType == SceneType::MonitorSceneRotatedGeometry || m_lastMonitorSceneType == SceneType::MonitorSceneGeometry)) {
+        if (Monitor *visibleMonitor = m_monitorManager->timelineMonitor(); visibleMonitor && visibleMonitor != this) {
+            visibleMonitor->setUpEffectGeometry(r, list, types, keyframes, box);
+        }
+    }
     QQuickItem *root = m_glMonitor->rootObject();
     if (!root) {
         return;
@@ -2601,6 +2618,11 @@ void Monitor::setUpEffectGeometry(const QRect &r, const QVariantList &list, cons
 
 void Monitor::setEffectSceneProperty(const QString &name, const QVariant &value)
 {
+    if (m_id == Kdenlive::ProjectMonitor && (m_lastMonitorSceneType == SceneType::MonitorSceneRotatedGeometry || m_lastMonitorSceneType == SceneType::MonitorSceneGeometry)) {
+        if (Monitor *visibleMonitor = m_monitorManager->timelineMonitor(); visibleMonitor && visibleMonitor != this) {
+            visibleMonitor->setEffectSceneProperty(name, value);
+        }
+    }
     QQuickItem *root = m_glMonitor->rootObject();
     if (!root) {
         return;
@@ -2610,6 +2632,11 @@ void Monitor::setEffectSceneProperty(const QString &name, const QVariant &value)
 
 void Monitor::setEffectKeyframe(bool enable, bool outside)
 {
+    if (m_id == Kdenlive::ProjectMonitor && (m_lastMonitorSceneType == SceneType::MonitorSceneRotatedGeometry || m_lastMonitorSceneType == SceneType::MonitorSceneGeometry)) {
+        if (Monitor *visibleMonitor = m_monitorManager->timelineMonitor(); visibleMonitor && visibleMonitor != this) {
+            visibleMonitor->setEffectKeyframe(enable, outside);
+        }
+    }
     if (m_nextSceneType != SceneType::MonitorSceneNone) {
         // The scene is still loading, postpone
         // If another keyframe call is pending, discard it to only keep the last one
@@ -2627,6 +2654,11 @@ void Monitor::setEffectKeyframe(bool enable, bool outside)
 
 bool Monitor::effectSceneDisplayed(SceneType::MonitorSceneType effectType)
 {
+    if (m_id == Kdenlive::ProjectMonitor && (effectType == SceneType::MonitorSceneRotatedGeometry || effectType == SceneType::MonitorSceneGeometry)) {
+        if (Monitor *visibleMonitor = m_monitorManager->timelineMonitor(); visibleMonitor && visibleMonitor != this) {
+            return visibleMonitor->effectSceneDisplayed(effectType);
+        }
+    }
     return m_qmlManager->sceneType() == effectType;
 }
 
@@ -2719,9 +2751,12 @@ QString Monitor::getMarkerThumb(GenTime pos)
 void Monitor::setPalette(const QPalette &p)
 {
     QWidget::setPalette(p);
+    m_toolbar->setPalette(p);
+    m_trimmingbar->setPalette(p);
     QList<QToolButton *> allButtons = this->findChildren<QToolButton *>();
     for (int i = 0; i < allButtons.count(); i++) {
         QToolButton *m = allButtons.at(i);
+        m->setPalette(p);
         QIcon ic = m->icon();
         if (ic.isNull() || ic.name().isEmpty()) {
             continue;
@@ -2733,6 +2768,7 @@ void Monitor::setPalette(const QPalette &p)
     if (root) {
         QMetaObject::invokeMethod(root, "updatePalette");
     }
+    m_audioMeterWidget->setPalette(p);
     m_audioMeterWidget->refreshPixmap();
 }
 
@@ -3581,10 +3617,10 @@ void Monitor::updatePreviewMask()
 void Monitor::applyTimecodeDisplayStyling()
 {
     bool isActive = m_monitorManager->isActive(m_id);
-    QPalette pal = m_timePos->palette();
-    KColorScheme scheme(QApplication::palette().currentColorGroup());
+    QPalette pal = qApp->palette();
+    KColorScheme scheme(pal.currentColorGroup());
     QColor bg = isActive ? scheme.decoration(KColorScheme::FocusColor).color() : scheme.foreground(KColorScheme::NormalText).color();
-    pal.setColor(QPalette::Text, bg);
+    pal.setColor(QPalette::Text, ColorContrast::readableTextColor(pal.base().color(), bg));
     m_timePos->setPalette(pal);
     m_timePos->setBold(isActive);
     Q_EMIT getControllerProxy() -> activeMonitorChanged();

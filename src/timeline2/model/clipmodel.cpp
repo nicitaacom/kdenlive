@@ -234,6 +234,9 @@ bool ClipModel::requestResize(int size, bool right, Fun &undo, Fun &redo, bool l
         }
     }
     QVector<int> roles{TimelineModel::DurationRole};
+    if (m_canBeAudio) {
+        roles.push_back(TimelineModel::AudioWaveformFiltersRole);
+    }
     if (!right) {
         roles.push_back(TimelineModel::StartRole);
         roles.push_back(TimelineModel::InPointRole);
@@ -1302,7 +1305,7 @@ Fun ClipModel::setClipState_lambda(PlaylistState::ClipState state)
             if (m_currentTrackId != -1 && ptr->isClip(m_id)) { // if this is false, the clip is being created. Don't update model in that case
                 refreshProducerFromBin(m_currentTrackId);
                 QModelIndex ix = ptr->makeClipIndexFromID(m_id);
-                Q_EMIT ptr->dataChanged(ix, ix, {TimelineModel::PlaylistStateRole, TimelineModel::AudioStreamRole});
+                Q_EMIT ptr->dataChanged(ix, ix, {TimelineModel::PlaylistStateRole, TimelineModel::AudioStreamRole, TimelineModel::AudioWaveformFiltersRole});
             }
             return true;
         }

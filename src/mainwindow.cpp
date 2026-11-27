@@ -1927,7 +1927,7 @@ void MainWindow::setupActions()
     addAction(QStringLiteral("insert_mode"), m_insertEditTool);
 
     KActionCategory *toolsActionCategory = new KActionCategory(i18n("Tools"), actionCollection());
-    addAction(QStringLiteral("select_tool"), m_buttonSelectTool, Qt::Key_S, toolsActionCategory);
+    addAction(QStringLiteral("select_tool"), m_buttonSelectTool, QKeySequence(), toolsActionCategory);
     addAction(QStringLiteral("razor_tool"), m_buttonRazorTool, Qt::Key_X, toolsActionCategory);
     addAction(QStringLiteral("spacer_tool"), m_buttonSpacerTool, Qt::Key_M, toolsActionCategory);
     addAction(QStringLiteral("ripple_tool"), m_buttonRippleTool, {}, toolsActionCategory);
@@ -2353,7 +2353,7 @@ void MainWindow::setupActions()
     duplicateClip->setEnabled(false);
 
     addAction(QStringLiteral("cut_timeline_clip"), i18n("Cut Clip"), this, SLOT(slotCutTimelineClip()), QIcon::fromTheme(QStringLiteral("edit-cut")),
-              Qt::SHIFT | Qt::Key_R);
+              Qt::Key_S);
 
     addAction(QStringLiteral("replace_timeline_clip"), i18n("Replace with Bin Selection"), this, SLOT(slotReplaceTimelineClip()),
               QIcon::fromTheme(QStringLiteral("edit-find-replace")), QKeySequence());
@@ -2393,7 +2393,7 @@ void MainWindow::setupActions()
     groupClip->setEnabled(false);
 
     QAction *ungroupClip = addAction(QStringLiteral("ungroup_clip"), i18n("Ungroup Clips"), this, SLOT(slotUnGroupClips()),
-                                     QIcon::fromTheme(QStringLiteral("object-ungroup")), QKeySequence(Qt::CTRL | Qt::SHIFT | Qt::Key_G), clipActionCategory);
+                                     QIcon::fromTheme(QStringLiteral("object-ungroup")), QKeySequence(Qt::CTRL | Qt::Key_U), clipActionCategory);
     // "U" as data means this action should only be available if selection is a group
     ungroupClip->setData('U');
     ungroupClip->setEnabled(false);

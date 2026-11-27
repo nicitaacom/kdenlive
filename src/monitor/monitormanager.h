@@ -74,6 +74,7 @@ public Q_SLOTS:
      * @param name raiseMonitor, will raise (bring to front) the monitor if true */
     bool activateMonitor(Kdenlive::MonitorId name, bool raiseMonitor = true, bool quickSwitch = false);
     void slotPlay();
+    void slotPlayFromStart();
     void slotPause();
     void slotPlayZone();
     void slotPlayZoneFromCursor();

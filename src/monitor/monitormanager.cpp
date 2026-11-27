@@ -369,6 +369,21 @@ void MonitorManager::slotPause()
     pauseActiveMonitor();
 }
 
+void MonitorManager::slotPlayFromStart()
+{
+    if (!projectMonitorVisible() && clipMonitorVisible() && pCore->window() &&
+        (timelineHasFocus() || m_clipMonitor->activeClipId().isEmpty())) {
+        syncCompactClipPosition(pCore->getMonitorPosition());
+        activateMonitor(Kdenlive::ClipMonitor, false, true);
+    }
+    Monitor *monitor = m_activeMonitor == m_clipMonitor ? m_clipMonitor : (m_activeMonitor == m_projectMonitor ? m_projectMonitor : nullptr);
+    if (monitor) {
+        monitor->pause();
+        monitor->slotStart();
+        monitor->switchPlay(true);
+    }
+}
+
 void MonitorManager::slotPlayZone()
 {
     if (m_activeMonitor == m_clipMonitor) {
@@ -695,6 +710,11 @@ void MonitorManager::setupActions()
     playAction->setActiveIcon(QIcon::fromTheme(QStringLiteral("media-playback-pause")));
     connect(playAction, &KDualAction::activeChangedByUser, this, &MonitorManager::slotPlay);
     pCore->window()->addAction(QStringLiteral("monitor_play"), playAction, Qt::Key_Space, QStringLiteral("navandplayback"));
+
+    QAction *playFromStart = new QAction(QIcon::fromTheme(QStringLiteral("media-playback-start")), i18n("Play From Start"), this);
+    connect(playFromStart, &QAction::triggered, this, &MonitorManager::slotPlayFromStart);
+    pCore->window()->addAction(QStringLiteral("monitor_play_from_start"), playFromStart, Qt::SHIFT | Qt::Key_Space,
+                               QStringLiteral("navandplayback"));
 
     QAction *monitorPause = new QAction(QIcon::fromTheme(QStringLiteral("media-playback-stop")), i18n("Pause"), this);
     connect(monitorPause, &QAction::triggered, this, &MonitorManager::slotPause);

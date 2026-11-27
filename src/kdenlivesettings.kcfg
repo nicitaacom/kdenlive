@@ -418,7 +418,7 @@
     </entry>
 
     <entry name="audiothumbnails" type="Bool">
-      <label>Display audio thumbnails in timeline.</label>
+      <label>Display audio waveforms in the timeline.</label>
       <default>true</default>
     </entry>
 

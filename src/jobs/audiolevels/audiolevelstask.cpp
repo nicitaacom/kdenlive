@@ -102,7 +102,7 @@ void AudioLevelsTask::progressCallback(const std::shared_ptr<ProjectClip> &binCl
     if (m_timer.elapsed() > UPDATE_DELAY_MS && !m_isCanceled) {
         m_timer.restart();
         storeLevels(binClip, streamIdx, levels);
-        QMetaObject::invokeMethod(m_object, "updateAudioThumbnail", Q_ARG(bool, false));
+        QMetaObject::invokeMethod(m_object, "updateAudioThumbnail", Q_ARG(int, 0));
     }
 }
 
@@ -158,6 +158,7 @@ void AudioLevelsTask::run()
     }
 
     const QMap<int, QString> streams = binClip->audioInfo()->streams();
+    bool generatedLevels = !streams.isEmpty();
     for (auto streamIdx = streams.cbegin(), end = streams.cend(); streamIdx != end; ++streamIdx) {
         if (m_isCanceled) {
             break;
@@ -173,7 +174,8 @@ void AudioLevelsTask::run()
         if (!m_isCanceled && !m_isForce && !cachePath.isEmpty() && QFile::exists(cachePath)) {
             // load from cache
             levels = getLevelsFromCache(cachePath);
-            skipSaving = true;
+            // An empty/corrupt cache must not prevent a fresh result from replacing it.
+            skipSaving = !levels.isEmpty();
         }
 
         if (!m_isCanceled && levels.empty() && service == QStringLiteral("avformat")) {
@@ -190,6 +192,7 @@ void AudioLevelsTask::run()
                 int duration = binClip->frameDuration();
                 if (duration < 2) {
                     // Trying to generate audio wave for empty sequence, abort
+                    generatedLevels = false;
                     break;
                 }
                 QTemporaryFile *tmpFile = binClip->getSequenceTmpResource();
@@ -203,7 +206,7 @@ void AudioLevelsTask::run()
             }
         }
 
-        if (!m_isCanceled && !levels.empty()) {
+        if (!levels.empty() && !m_isCanceled) {
             storeLevels(binClip, streamIdx.key(), levels);
             storeMax(binClip, streamIdx.key(), levels);
             if (!skipSaving && !isTimeline) {
@@ -211,7 +214,10 @@ void AudioLevelsTask::run()
             }
             m_progress = 100;
             QMetaObject::invokeMethod(m_object, "updateJobProgress");
+        } else if (!m_isCanceled) {
+            generatedLevels = false;
         }
     }
-    QMetaObject::invokeMethod(m_object, "updateAudioThumbnail", Q_ARG(bool, true));
+    // 1 means a usable waveform is available; -1 leaves the job retryable.
+    QMetaObject::invokeMethod(m_object, "updateAudioThumbnail", Q_ARG(int, generatedLevels && !m_isCanceled ? 1 : -1));
 }

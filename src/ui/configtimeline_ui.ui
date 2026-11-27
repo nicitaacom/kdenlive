@@ -32,7 +32,10 @@ SPDX-License-Identifier: GPL-3.0-only OR LicenseRef-KDE-Accepted-GPL
    <item row="1" column="1">
     <widget class="QCheckBox" name="kcfg_audiothumbnails">
      <property name="text">
-      <string>Enable for Audio</string>
+      <string>Show audio waveforms</string>
+     </property>
+     <property name="toolTip">
+      <string>Waveform peaks are generated in the background, even when hidden.</string>
      </property>
     </widget>
    </item>

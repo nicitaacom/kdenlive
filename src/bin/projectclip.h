@@ -372,7 +372,7 @@ public Q_SLOTS:
     virtual void setProperties(const QMap<QString, QString> &properties, bool refreshPanel = false);
     /** @brief Store the audio thumbnails once computed. Note that the parameter is a value and not a reference, fill free to use it as a sink (use std::move to
      * avoid copy). */
-    void updateAudioThumbnail(bool cachedThumb);
+    void updateAudioThumbnail(int status);
     /** @brief Delete the proxy file */
     void deleteProxy(bool reloadClip = true);
     /** @brief A clip job progressed, update display */

@@ -129,7 +129,7 @@ ProjectClip::ProjectClip(const QString &id, const QIcon &thumb, const std::share
         ObjectId oid(KdenliveObjectType::BinClip, m_binId.toInt(), QUuid());
         ClipLoadTask::start(oid, QDomElement(), true, -1, -1, this);
         // Generate audio thumbnail
-        if (KdenliveSettings::audiothumbnails() && (m_clipType == ClipType::AV || m_clipType == ClipType::Audio || m_hasAudio)) {
+        if (m_clipType == ClipType::AV || m_clipType == ClipType::Audio || m_hasAudio) {
             AudioLevelsTask::start(oid, this, false);
         }
     }
@@ -267,7 +267,7 @@ QString ProjectClip::getXmlProperty(const QDomElement &producer, const QString &
     return value;
 }
 
-void ProjectClip::updateAudioThumbnail(bool cachedThumb)
+void ProjectClip::updateAudioThumbnail(int status)
 {
     Q_EMIT audioThumbReady();
     if (m_clipType == ClipType::Audio) {
@@ -310,12 +310,10 @@ void ProjectClip::updateAudioThumbnail(bool cachedThumb)
             setThumbnail(thumb, -1, -1);
         }
     }
-    if (!KdenliveSettings::audiothumbnails()) {
-        return;
-    }
-    m_audioThumbCreated = true;
-    if (!cachedThumb || m_clipType == ClipType::Timeline) {
-        // Audio was just created
+    // Generation status: 0 is in progress, 1 completed, -1 failed/canceled.
+    // Keep failed jobs retryable and refresh the timeline as partial levels arrive.
+    m_audioThumbCreated = status > 0;
+    if (status <= 0 || m_clipType == ClipType::Timeline) {
         updateTimelineClips({TimelineModel::ReloadAudioThumbRole});
     }
 }
@@ -657,8 +655,7 @@ bool ProjectClip::setProducer(std::shared_ptr<Mlt::Producer> producer, bool gene
         // Generate video thumb
         ClipLoadTask::start(ObjectId(KdenliveObjectType::BinClip, m_binId.toInt(), QUuid()), QDomElement(), true, -1, -1, this);
     }
-    if (!waitForTranscode && KdenliveSettings::audiothumbnails() &&
-        (m_clipType == ClipType::AV || m_clipType == ClipType::Audio || (m_hasAudio && m_clipType != ClipType::Timeline))) {
+    if (!waitForTranscode && (m_clipType == ClipType::AV || m_clipType == ClipType::Audio || (m_hasAudio && m_clipType != ClipType::Timeline))) {
         AudioLevelsTask::start(ObjectId(KdenliveObjectType::BinClip, m_binId.toInt(), QUuid()), this, false);
     }
     if (KdenliveSettings::keep_original_frame_size() && !m_usesProxy &&
@@ -2602,8 +2599,7 @@ void ProjectClip::reloadTimeline(std::shared_ptr<EffectStackModel> stack)
 Fun ProjectClip::getAudio_lambda()
 {
     return [this]() {
-        if (KdenliveSettings::audiothumbnails() &&
-            (m_clipType == ClipType::AV || m_clipType == ClipType::Audio || (m_clipType == ClipType::Playlist && m_hasAudio))) {
+        if (m_clipType == ClipType::AV || m_clipType == ClipType::Audio || (m_clipType == ClipType::Playlist && m_hasAudio)) {
             // Generate audio levels
             AudioLevelsTask::start(ObjectId(KdenliveObjectType::BinClip, m_binId.toInt(), QUuid()), this, false);
         }

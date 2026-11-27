@@ -1683,7 +1683,7 @@ void MainWindow::setupActions()
     // TODO: remove icon check ones we require KF > 6.1
     QString waveformIconName = QIcon::hasThemeIcon(QStringLiteral("waveform")) ? QStringLiteral("waveform") : QStringLiteral("kdenlive-show-audiothumb");
     m_buttonAudioThumbs = new QAction(QIcon::fromTheme(waveformIconName), i18n("Show Audio Thumbnails"), this);
-    m_buttonAudioThumbs->setWhatsThis(xi18nc("@info:whatsthis", "Toggles the display of audio thumbnails for the clips in the timeline (default is On)."));
+    m_buttonAudioThumbs->setWhatsThis(xi18nc("@info:whatsthis", "Toggles audio waveform display in the timeline. Peaks are generated in the background, even when hidden."));
 
     m_buttonAudioThumbs->setCheckable(true);
     m_buttonAudioThumbs->setChecked(KdenliveSettings::audiothumbnails());

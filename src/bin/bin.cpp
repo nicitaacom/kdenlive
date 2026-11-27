@@ -5714,12 +5714,6 @@ void Bin::checkAudioThumbs()
     if (m_itemModel->getRootFolder() == nullptr || m_itemModel->getRootFolder()->childCount() == 0 || !isEnabled()) {
         return;
     }
-    if (!KdenliveSettings::audiothumbnails()) {
-        // Abort all thumbs jobs if any
-        // pCore->taskManager.discardJobsByType(AbstractTask::AUDIOTHUMBJOB);
-        QtConcurrent::run(&TaskManager::discardJobsByType, &pCore->taskManager, AbstractTask::AUDIOTHUMBJOB);
-        return;
-    }
     QList<std::shared_ptr<ProjectClip>> clipList = m_itemModel->getRootFolder()->childClips();
     for (const auto &clip : std::as_const(clipList)) {
         ClipType::ProducerType type = clip->clipType();
@@ -5988,10 +5982,6 @@ void Bin::invalidateClipAudio(const QString &binId)
 
 void Bin::rebuildAudioThumb(const QString &binId)
 {
-    if (!KdenliveSettings::audiothumbnails()) {
-        // Nothing to do
-        return;
-    }
     std::shared_ptr<ProjectClip> clip = getBinClip(binId);
     if (!clip) {
         // Clip was deleted, abort
@@ -6336,7 +6326,7 @@ void Bin::requestTranscoding(const QString &id, TranscodeSeek::TranscodeInfo inf
                     }
                     ClipType::ProducerType cType = clip->clipType();
                     // Start audio / proxy jobs for the clip
-                    if (KdenliveSettings::audiothumbnails() && (cType == ClipType::AV || cType == ClipType::Audio || clip->hasAudio())) {
+                    if (cType == ClipType::AV || cType == ClipType::Audio || clip->hasAudio()) {
                         AudioLevelsTask::start(ObjectId(KdenliveObjectType::BinClip, i.key().toInt(), QUuid()), clip.get(), false);
                     }
                     clip->checkProxy(false);

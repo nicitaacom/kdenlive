@@ -59,6 +59,7 @@ SPDX-License-Identifier: GPL-3.0-only OR LicenseRef-KDE-Accepted-GPL
 #include "ui_newtimeline_ui.h"
 #include "ui_qtextclip_ui.h"
 #include "undohelper.hpp"
+#include "utils/colorcontrast.h"
 #include "utils/thumbnailcache.hpp"
 #include "xml/xml.hpp"
 
@@ -107,6 +108,16 @@ static QImage m_subClipIcon;
 static QSize m_iconSize;
 static QIcon m_folderIcon;
 static QIcon m_sequenceFolderIcon;
+
+static QColor binSelectionBackground(const QPalette &palette)
+{
+    return palette.base().color().lighter(150);
+}
+
+static QColor binSelectionForeground(const QPalette &palette)
+{
+    return ColorContrast::readableTextColor(binSelectionBackground(palette), palette.text().color());
+}
 
 /**
  * @brief Draws the "Double click, drop files or click <icon> to import media" placeholder text when user has not yet imported any media
@@ -411,16 +422,13 @@ public:
             // QRect r = QStyle::alignedRect(opt.direction, Qt::AlignVCenter | Qt::AlignLeft, opt.decorationSize, r1);
             // Draw alternate background
             style->drawPrimitive(QStyle::PE_PanelItemViewItem, &opt, painter, opt.widget);
-            const bool rowSelected = (option.state & QStyle::State_Selected) != 0;
+            const bool rowSelected = opt.state.testFlag(QStyle::State_Selected);
+            const QColor rowForeground = rowSelected ? binSelectionForeground(opt.palette) : opt.palette.text().color();
             if (rowSelected) {
-                const QColor accent = option.palette.highlight().color();
-                QColor fill = option.palette.base().color().lighter(150);
-                painter->fillRect(r1.adjusted(0, 1, 0, -1), fill);
-                painter->fillRect(QRect(r1.left(), r1.top() + 2, 3, qMax(1, r1.height() - 4)), accent);
-                painter->setPen(option.palette.text().color());
-            } else {
-                painter->setPen(option.palette.text().color());
+                painter->fillRect(r1.adjusted(0, 1, 0, -1), binSelectionBackground(opt.palette));
+                painter->fillRect(QRect(r1.left(), r1.top() + 2, 3, qMax(1, r1.height() - 4)), opt.palette.highlight());
             }
+            painter->setPen(rowForeground);
             QRect r = r1;
             QFont font = painter->font();
             font.setBold(true);
@@ -501,8 +509,7 @@ public:
                 }
                 if (!subText.isEmpty()) {
                     QColor subTextColor = painter->pen().color();
-                    bool selected = opt.state & QStyle::State_Selected;
-                    if (!selected) {
+                    if (!rowSelected) {
                         subTextColor.setAlphaF(.7);
                     }
                     painter->setPen(subTextColor);
@@ -527,20 +534,17 @@ public:
                         if (opt.state & QStyle::State_MouseOver) {
                             m_audioDragRect = audioRect.adjusted(-1, -1, 1, 1);
                             m_videoDragRect = videoIconRect.adjusted(-1, -1, 1, 1);
-                            painter->drawImage(audioRect.topLeft(), selected ? m_audioSelectedIcon : m_audioIcon);
-                            painter->drawImage(videoIconRect.topLeft(), selected ? m_videoSelectedIcon : m_videoIcon);
-                            // Use text color when selected (for better contrast) as selected background color is pretty close to highlight color
-                            // Use main window palette as highlight color of "option" was too dark
-                            QColor rectColor = selected ? qApp->palette().text().color() : qApp->palette().highlight().color();
-                            painter->setPen(rectColor);
+                            painter->drawImage(audioRect.topLeft(), rowSelected ? m_audioSelectedIcon : m_audioIcon);
+                            painter->drawImage(videoIconRect.topLeft(), rowSelected ? m_videoSelectedIcon : m_videoIcon);
+                            painter->setPen(rowSelected ? rowForeground : qApp->palette().highlight().color());
                             painter->drawRect(m_audioDragRect);
                             painter->drawRect(m_videoDragRect);
                         } else if (!usage.isEmpty()) {
                             if (index.data(AbstractProjectItem::AudioUsed).toBool()) {
-                                painter->drawImage(audioRect.topLeft(), selected ? m_audioSelectedIcon : m_audioUsedIcon);
+                                painter->drawImage(audioRect.topLeft(), rowSelected ? m_audioSelectedIcon : m_audioUsedIcon);
                             }
                             if (index.data(AbstractProjectItem::VideoUsed).toBool()) {
-                                painter->drawImage(videoIconRect.topLeft(), selected ? m_videoSelectedIcon : m_videoUsedIcon);
+                                painter->drawImage(videoIconRect.topLeft(), rowSelected ? m_videoSelectedIcon : m_videoUsedIcon);
                             }
                         }
                     } else if (!usage.isEmpty()) {
@@ -549,9 +553,9 @@ public:
                         int minPos = bounding.right() + (2 * textMargin) + logicalIconSize;
                         iconRect.moveRight(qMax(minPos, option.rect.right() - (2 * textMargin)));
                         if (index.data(AbstractProjectItem::AudioUsed).toBool()) {
-                            painter->drawImage(iconRect.topLeft(), selected ? m_audioSelectedIcon : m_audioUsedIcon);
+                            painter->drawImage(iconRect.topLeft(), rowSelected ? m_audioSelectedIcon : m_audioUsedIcon);
                         } else {
-                            painter->drawImage(iconRect.topLeft(), selected ? m_videoSelectedIcon : m_videoUsedIcon);
+                            painter->drawImage(iconRect.topLeft(), rowSelected ? m_videoSelectedIcon : m_videoUsedIcon);
                         }
                     }
                 }
@@ -1887,7 +1891,7 @@ void Bin::slotUpdatePalette()
         m_audioUsedIcon = m_audioIcon;
         m_audioSelectedIcon = m_audioIcon;
         m_videoSelectedIcon = m_videoIcon;
-        const QColor selectionTextColor = qApp->palette().highlightedText().color();
+        const QColor selectionTextColor = binSelectionForeground(qApp->palette());
         KIconEffect::toMonochrome(m_audioSelectedIcon, selectionTextColor, selectionTextColor, 1);
         KIconEffect::toMonochrome(m_videoSelectedIcon, selectionTextColor, selectionTextColor, 1);
         QColor highlightColor = qApp->palette().highlight().color();

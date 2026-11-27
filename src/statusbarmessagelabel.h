@@ -70,6 +70,7 @@ protected:
 public Q_SLOTS:
     void setProgressMessage(const QString &text, MessageType type = ProcessingJobMessage, int progress = 100, bool allowInterrupt = false);
     void setMessage(const QString &text, MessageType type = DefaultMessage, int timeoutMS = 0);
+    void showImmediateMessage(const QString &text, MessageType type, int timeoutMS = -1);
     void setSelectionMessage(const QString &text);
     /** @brief Display a key binding info in status bar */
     void setKeyMap(const QString &text);

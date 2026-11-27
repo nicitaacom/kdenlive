@@ -63,7 +63,6 @@ SPDX-License-Identifier: GPL-3.0-only OR LicenseRef-KDE-Accepted-GPL
 #include <QMimeType>
 #include <QProgressDialog>
 #include <QSaveFile>
-#include <QStatusBar>
 #include <QThread>
 #include <QTimeZone>
 #include <QUndoGroup>
@@ -520,9 +519,7 @@ bool ProjectManager::closeCurrentDocument(bool saveChanges, bool quit)
 bool ProjectManager::saveFileAs(const QString &outputFileName, bool saveOverExistingFile, bool saveACopy)
 {
     if (pCore->window() && !qApp->isSavingSession()) {
-        auto *statusBar = pCore->window()->statusBar();
-        statusBar->showMessage(i18n("Saving…"));
-        statusBar->repaint();
+        pCore->window()->showSaveStatus(i18n("saving..."), ProcessingJobMessage);
         // Saving is synchronous on the GUI thread; hold the painted loading
         // state briefly so a quick Ctrl+S still gives visible feedback.
         QThread::msleep(100);
@@ -560,7 +557,7 @@ bool ProjectManager::saveFileAs(const QString &outputFileName, bool saveOverExis
     m_project->updateWorkFilesAfterSave();
     if (!m_project->saveSceneList(outputFileName, scene, saveOverExistingFile)) {
         if (pCore->window() && !qApp->isSavingSession()) {
-            pCore->window()->statusBar()->showMessage(i18n("Could not save"), 900);
+            pCore->window()->showSaveStatus(i18n("Save failed"), ErrorMessage, 1000);
         }
         KNotification::event(QStringLiteral("ErrorMessage"), i18n("Saving project file <br><b>%1</B> failed", outputFileName), QPixmap());
         return false;
@@ -598,7 +595,7 @@ bool ProjectManager::saveFileAs(const QString &outputFileName, bool saveOverExis
     }
     KNotification::event(QStringLiteral("SaveSuccess"), i18n("Saving successful"), QPixmap());
     if (pCore->window() && !qApp->isSavingSession()) {
-        pCore->window()->statusBar()->showMessage(i18n("Saved"), 900);
+        pCore->window()->showSaveStatus(i18n("saved"), OperationCompletedMessage, 1000);
     }
 
     m_recentFilesAction->addUrl(url);

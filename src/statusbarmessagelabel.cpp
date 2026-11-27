@@ -122,6 +122,28 @@ void StatusBarMessageLabel::setProgressMessage(const QString &text, MessageType 
     setMessage(text, type, 0);
 }
 
+void StatusBarMessageLabel::showImmediateMessage(const QString &text, MessageType type, int timeoutMS)
+{
+    m_queueSemaphore.acquire();
+    m_queueTimer.stop();
+    m_messageQueue.clear();
+    m_currentMessage = StatusBarMessageItem(text, type, timeoutMS);
+    m_progressCanBeAborted = false;
+    m_progress->setVisible(false);
+    m_label->setText(text);
+
+    const char *iconName = type == OperationCompletedMessage ? "dialog-ok" : type == ErrorMessage ? "dialog-warning" : "chronometer";
+    m_pixmap->setPixmap(QIcon::fromTheme(QString::fromLatin1(iconName)).pixmap(style()->pixelMetric(QStyle::PM_SmallIconSize)));
+    m_pixmap->setCursor(Qt::ArrowCursor);
+    m_pixmap->setVisible(true);
+
+    if (timeoutMS >= 0) {
+        m_messageQueue.push_back(StatusBarMessageItem());
+        m_queueTimer.start(timeoutMS);
+    }
+    m_queueSemaphore.release();
+}
+
 void StatusBarMessageLabel::setSelectionMessage(const QString &text)
 {
     m_selectionLabel->setText(text);

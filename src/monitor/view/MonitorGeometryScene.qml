@@ -470,7 +470,7 @@ Item {
         // Rotation anchor indicator
         Shape {
             anchors.fill: parent
-            //visible: transformedFrame.isRotating
+            visible: transformedFrame.isRotating
             ShapePath {
                 strokeColor: "red"
                 strokeWidth: 2

@@ -4190,6 +4190,14 @@ void MainWindow::slotSetTool(ToolType::ProjectTool tool)
     }
 }
 
+void MainWindow::showSaveStatus(const QString &text, MessageType type, int timeoutMS)
+{
+    if (m_messageLabel) {
+        m_messageLabel->showImmediateMessage(text, type, timeoutMS);
+        m_messageLabel->repaint();
+    }
+}
+
 void MainWindow::showToolMessage()
 {
     QString message;

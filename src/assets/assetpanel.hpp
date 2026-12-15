@@ -27,6 +27,10 @@ class QPushButton;
 class AssetParameterModel;
 class AssetParameterView;
 class EffectStackModel;
+class EffectItemModel;
+namespace ClipTools {
+class TransformEdit;
+}
 class EffectStackView;
 class TransitionStackView;
 class MaskManager;
@@ -47,6 +51,8 @@ class AssetPanel : public QWidget
 
 public:
     AssetPanel(QWidget *parent);
+    ~AssetPanel() override;
+    void setTransformEditor(const std::shared_ptr<EffectItemModel> &effect, const QVariantList &inserted = {});
 
     /** @brief Shows the parameters of the given transition model */
     void showTransition(int tid, const std::shared_ptr<AssetParameterModel> &transition_model);
@@ -110,6 +116,10 @@ protected:
     std::function<void(const QString &, const QString &, int)> m_applyCutTransition;
 
 private:
+    std::unique_ptr<ClipTools::TransformEdit> m_transform;
+    QWidget *m_transformActions{nullptr};
+    bool handleTransformKey(QEvent *event);
+    void finishTransform(bool cancel);
     bool eventFilter(QObject *watched, QEvent *event) override;
     void applyCutTransition();
     void closeCutTransitions();

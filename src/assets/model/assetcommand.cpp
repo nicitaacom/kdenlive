@@ -7,15 +7,14 @@
 #include "assets/keyframes/model/keyframemodellist.hpp"
 #include "effects/effectsrepository.hpp"
 #include "transitions/transitionsrepository.hpp"
+#include <QTime>
 #include <memory>
 #include <utility>
 AssetCommand::AssetCommand(const std::shared_ptr<AssetParameterModel> &model, const QModelIndex &index, QString value, QUndoCommand *parent)
-    : QUndoCommand(parent)
-    , m_model(model)
+    : AssetParameterCommand(model, parent)
     , m_index(index)
     , m_value(std::move(value))
     , m_updateView(false)
-    , m_stamp(QTime::currentTime())
 {
     m_name = m_model->data(index, AssetParameterModel::NameRole).toString();
     const QString id = model->getAssetId();
@@ -74,32 +73,24 @@ int AssetCommand::id() const
     return 1;
 }
 
-ObjectId AssetCommand::owner() const
-{
-    return m_model->getOwnerId();
-}
-
 bool AssetCommand::mergeWith(const QUndoCommand *other)
 {
-    if (other->id() != id() || static_cast<const AssetCommand *>(other)->owner() != owner() || static_cast<const AssetCommand *>(other)->m_index != m_index ||
-        m_stamp.msecsTo(static_cast<const AssetCommand *>(other)->m_stamp) > 3000) {
+    const auto *edit = dynamic_cast<const AssetCommand *>(other);
+    if (!canMerge(edit) || edit->m_index != m_index) {
         return false;
     }
-    m_value = static_cast<const AssetCommand *>(other)->m_value;
-    m_stamp = static_cast<const AssetCommand *>(other)->m_stamp;
+    m_value = edit->m_value;
+    m_stamp = edit->m_stamp;
     return true;
 }
 
 AssetMultiCommand::AssetMultiCommand(const std::shared_ptr<AssetParameterModel> &model, const QList<QModelIndex> &indexes, const QStringList &values,
                                      QUndoCommand *parent)
-    : QUndoCommand(parent)
-    , m_model(model)
+    : AssetParameterCommand(model, parent)
     , m_indexes(indexes)
     , m_values(values)
     , m_updateView(false)
-    , m_stamp(QTime::currentTime())
 {
-    qDebug() << "CREATING MULTIPLE COMMAND!!!\nVALUES: " << m_values;
     m_name = m_model->data(m_indexes.first(), AssetParameterModel::NameRole).toString();
     const QString id = model->getAssetId();
     if (EffectsRepository::get()->exists(id)) {
@@ -137,27 +128,25 @@ void AssetMultiCommand::redo()
 // virtual
 int AssetMultiCommand::id() const
 {
-    return 1;
+    return 5;
 }
 // virtual
 bool AssetMultiCommand::mergeWith(const QUndoCommand *other)
 {
-    if (other->id() != id() || static_cast<const AssetMultiCommand *>(other)->m_indexes != m_indexes ||
-        m_stamp.msecsTo(static_cast<const AssetMultiCommand *>(other)->m_stamp) > 3000) {
+    const auto *edit = dynamic_cast<const AssetMultiCommand *>(other);
+    if (!canMerge(edit) || edit->m_indexes != m_indexes) {
         return false;
     }
-    m_values = static_cast<const AssetMultiCommand *>(other)->m_values;
-    m_stamp = static_cast<const AssetMultiCommand *>(other)->m_stamp;
+    m_values = edit->m_values;
+    m_stamp = edit->m_stamp;
     return true;
 }
 
 AssetKeyframeCommand::AssetKeyframeCommand(const std::shared_ptr<AssetParameterModel> &model, const QModelIndex &index, QVariant value, GenTime pos,
                                            QUndoCommand *parent)
-    : QUndoCommand(parent)
-    , m_model(model)
+    : AssetParameterCommand(model, parent)
     , m_pos(pos)
     , m_updateView(false)
-    , m_stamp(QTime::currentTime())
 {
     const QString id = model->getAssetId();
     if (EffectsRepository::get()->exists(id)) {
@@ -199,11 +188,11 @@ int AssetKeyframeCommand::id() const
 // virtual
 bool AssetKeyframeCommand::mergeWith(const QUndoCommand *other)
 {
-    if (other->id() != id() || static_cast<const AssetKeyframeCommand *>(other)->m_pos != m_pos ||
-        m_stamp.msecsTo(static_cast<const AssetKeyframeCommand *>(other)->m_stamp) > 1000) {
+    const auto *edit = dynamic_cast<const AssetKeyframeCommand *>(other);
+    if (!canMerge(edit, 1000) || edit->m_pos != m_pos) {
         return false;
     }
-    QMapIterator<QPersistentModelIndex, std::pair<QVariant, QVariant>> i(static_cast<const AssetKeyframeCommand *>(other)->m_indexedValues);
+    QMapIterator<QPersistentModelIndex, std::pair<QVariant, QVariant>> i(edit->m_indexedValues);
     while (i.hasNext()) {
         i.next();
         if (m_indexedValues.contains(i.key())) {
@@ -212,19 +201,17 @@ bool AssetKeyframeCommand::mergeWith(const QUndoCommand *other)
             m_indexedValues.insert(i.key(), i.value());
         }
     }
-    m_stamp = static_cast<const AssetKeyframeCommand *>(other)->m_stamp;
+    m_stamp = edit->m_stamp;
     return true;
 }
 
 AssetMultiKeyframeCommand::AssetMultiKeyframeCommand(const std::shared_ptr<AssetParameterModel> &model, const QList<QModelIndex> &indexes,
                                                      const QStringList &sourceValues, const QStringList &values, GenTime pos, QUndoCommand *parent)
-    : QUndoCommand(parent)
-    , m_model(model)
+    : AssetParameterCommand(model, parent)
     , m_indexes(indexes)
     , m_values(values)
     , m_oldValues(sourceValues)
     , m_pos(pos)
-    , m_stamp(QTime::currentTime())
 {
     const QString id = model->getAssetId();
     if (EffectsRepository::get()->exists(id)) {
@@ -267,21 +254,17 @@ int AssetMultiKeyframeCommand::id() const
 // virtual
 bool AssetMultiKeyframeCommand::mergeWith(const QUndoCommand *other)
 {
-    if (other->id() != id()) {
+    const auto *edit = dynamic_cast<const AssetMultiKeyframeCommand *>(other);
+    if (!canMerge(edit) || edit->m_pos != m_pos || edit->m_indexes != m_indexes) {
         return false;
     }
-    const AssetMultiKeyframeCommand *otherCommand = static_cast<const AssetMultiKeyframeCommand *>(other);
-    if (!otherCommand || otherCommand->m_model != m_model || m_stamp.msecsTo(otherCommand->m_stamp) > 3000) {
-        return false;
-    }
-    m_values = static_cast<const AssetMultiKeyframeCommand *>(other)->m_values;
-    m_stamp = static_cast<const AssetMultiKeyframeCommand *>(other)->m_stamp;
+    m_values = edit->m_values;
+    m_stamp = edit->m_stamp;
     return true;
 }
 
 AssetUpdateCommand::AssetUpdateCommand(const std::shared_ptr<AssetParameterModel> &model, QVector<QPair<QString, QVariant>> parameters, QUndoCommand *parent)
-    : QUndoCommand(parent)
-    , m_model(model)
+    : AssetParameterCommand(model, parent)
     , m_value(std::move(parameters))
 {
     const QString id = model->getAssetId();

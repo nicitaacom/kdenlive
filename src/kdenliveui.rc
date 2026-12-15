@@ -1,6 +1,6 @@
 <?xml version="1.0"?>
 <!DOCTYPE kpartgui SYSTEM "kpartgui.dtd">
-<kpartgui name="kdenlive" version="256" translationDomain="kdenlive">
+<kpartgui name="kdenlive" version="257" translationDomain="kdenlive">
   <MenuBar>
     <Menu name="file">
       <Action name="file_new"/>
@@ -240,6 +240,7 @@
     <Menu name="tool">
       <text>Tool</text>
       <Action name="quick_clip_effects"/>
+      <Action name="edit_qtblend"/>
       <Action name="edit_clip_animation"/>
       <Action name="edit_smooth_zoom"/>
       <Action name="edit_green_screen"/>

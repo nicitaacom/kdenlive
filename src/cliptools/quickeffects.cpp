@@ -177,7 +177,7 @@ void showQuickEffects(TimelineWidget *timeline, int clipId)
              [=] { openEditor(timeline, ZoomId, clipId); });
         tile(tools, i18n("Green Screen"), QStringLiteral("color-picker"), i18n("Remove a background color"),
              [=] { openEditor(timeline, ScreenId, clipId); });
-        effect(tools, i18n("Transform"), QStringLiteral("transform-scale"), i18n("Move, scale and rotate"), QStringLiteral("qtblend"));
+        effect(tools, i18n("Transform"), QStringLiteral("transform-scale"), i18n("Move, scale and rotate"), TransformId);
         effect(tools, i18n("Blur"), QStringLiteral("blurfx"), i18n("Soften the full frame"), QStringLiteral("blur_full"));
         effect(tools, i18n("Blur Area"), QStringLiteral("draw-rectangle"), i18n("Blur part of the frame"), QStringLiteral("blur_area"));
         effect(tools, i18n("Moving Blur"), QStringLiteral("transform-move"), i18n("Follow an object with blur"), QStringLiteral("blur_moving_object"));

@@ -279,6 +279,13 @@ void TimelineWidget::showClipMenu(int cid)
     }
     for (auto ac : std::as_const(effects)) {
         const QString &id = ac->data().toString();
+        if (id == ClipTools::TransformId) {
+            // Show the configured binding without registering a second
+            // window shortcut. The menu still targets the right-clicked clip.
+            if (const auto *action = pCore->window()->actionCollection()->action(QStringLiteral("edit_") + id)) {
+                ac->setText(action->text() + QLatin1Char('\t') + action->shortcut().toString(QKeySequence::NativeText));
+            }
+        }
         if (EffectsRepository::get()->isAudioEffect(id) != isAudioTrack) {
             ac->setVisible(false);
         } else {

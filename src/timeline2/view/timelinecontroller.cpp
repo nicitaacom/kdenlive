@@ -23,6 +23,7 @@
 #include "dialogs/timeremap.h"
 #include "doc/kdenlivedoc.h"
 #include "effects/effectsrepository.hpp"
+#include "effects/effectstack/model/effectitemmodel.hpp"
 #include "effects/effectstack/model/effectstackmodel.hpp"
 #include "glaxnimatelauncher.h"
 #include "jobs/cachetask.h"
@@ -3984,10 +3985,11 @@ void TimelineController::addEffectToClip(const QString &assetId, int clipId)
             return;
         }
     }
-    if (m_model->addClipEffect(clipId, assetId).isEmpty()) {
+    const auto affected = m_model->addClipEffect(clipId, assetId);
+    if (affected.isEmpty()) {
         return;
     }
-    if (assetId == QLatin1String("qtblend") || assetId == QLatin1String("blur_area") || assetId == QLatin1String("blur_moving_object") ||
+    if (assetId == ClipTools::TransformId || assetId == QLatin1String("blur_area") || assetId == QLatin1String("blur_moving_object") ||
         assetId == QLatin1String("blur_full")) {
         // Make the affected image and any on-monitor handles immediately visible.
         pCore->monitorManager()->focusProjectMonitor();
@@ -4003,6 +4005,11 @@ void TimelineController::addEffectToClip(const QString &assetId, int clipId)
     stack->setActiveEffect(stack->rowCount() - 1);
     showAsset(clipId);
     pCore->window()->raiseEffectStack();
+    if (assetId == ClipTools::TransformId && affected.contains(clipId)) {
+        auto item = std::dynamic_pointer_cast<EffectItemModel>(stack->getEffectStackRow(stack->rowCount() - 1));
+        pCore->window()->assetPanel()->setTransformEditor(item, affected);
+        pCore->window()->showActionStatus(i18n("Transform · Enter or Ctrl+Enter to apply · Esc to cancel"), InformationMessage, 5000);
+    }
     if (KdenliveSettings::seekonaddeffect()) {
         // Move timeline cursor inside clip if it is not
         int in = m_model->getClipPosition(clipId);

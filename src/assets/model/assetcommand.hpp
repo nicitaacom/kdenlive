@@ -6,39 +6,56 @@
 #pragma once
 
 #include "assetparametermodel.hpp"
+#include <QElapsedTimer>
 #include <QPersistentModelIndex>
-#include <QTime>
 #include <QUndoCommand>
 
-/** @class AssetCommand
-    @brief \@todo Describe class AssetCommand
-    @todo Describe class AssetCommand
- */
-class AssetCommand : public QUndoCommand
+/** Parameter edits belong to one particular effect, even when a clip has
+ * several instances of the same effect. */
+class AssetParameterCommand : public QUndoCommand
+{
+public:
+    const AssetParameterModel *target() const { return m_model.get(); }
+
+protected:
+    AssetParameterCommand(const std::shared_ptr<AssetParameterModel> &model, QUndoCommand *parent)
+        : QUndoCommand(parent)
+        , m_model(model)
+    {
+        m_stamp.start();
+    }
+
+    bool canMerge(const AssetParameterCommand *next, int limitMs = 3000) const
+    {
+        return next && next->m_model == m_model && m_stamp.msecsTo(next->m_stamp) <= limitMs;
+    }
+
+    std::shared_ptr<AssetParameterModel> m_model;
+    QElapsedTimer m_stamp;
+};
+
+class AssetCommand : public AssetParameterCommand
 {
 public:
     AssetCommand(const std::shared_ptr<AssetParameterModel> &model, const QModelIndex &index, QString value, QUndoCommand *parent = nullptr);
     void undo() override;
     void redo() override;
     int id() const override;
-    ObjectId owner() const;
     bool mergeWith(const QUndoCommand *other) override;
 
 private:
-    std::shared_ptr<AssetParameterModel> m_model;
     QPersistentModelIndex m_index;
     QString m_value;
     QString m_name;
     QString m_oldValue;
     bool m_updateView;
-    QTime m_stamp;
 };
 
 /** @class AssetMultiCommand
     @brief \@todo Describe class AssetMultiCommand
     @todo Describe class AssetMultiCommand
  */
-class AssetMultiCommand : public QUndoCommand
+class AssetMultiCommand : public AssetParameterCommand
 {
 public:
     AssetMultiCommand(const std::shared_ptr<AssetParameterModel> &model, const QList<QModelIndex> &indexes, const QStringList &values,
@@ -49,20 +66,18 @@ public:
     bool mergeWith(const QUndoCommand *other) override;
 
 private:
-    std::shared_ptr<AssetParameterModel> m_model;
     QList<QModelIndex> m_indexes;
     QStringList m_values;
     QString m_name;
     QStringList m_oldValues;
     bool m_updateView;
-    QTime m_stamp;
 };
 
 /** @class AssetKeyframeCommand
     @brief \@todo Describe class AssetKeyframeCommand
     @todo Describe class AssetKeyframeCommand
  */
-class AssetKeyframeCommand : public QUndoCommand
+class AssetKeyframeCommand : public AssetParameterCommand
 {
 public:
     AssetKeyframeCommand(const std::shared_ptr<AssetParameterModel> &model, const QModelIndex &index, QVariant value, GenTime pos,
@@ -73,18 +88,16 @@ public:
     bool mergeWith(const QUndoCommand *other) override;
 
 private:
-    std::shared_ptr<AssetParameterModel> m_model;
     QMap<QPersistentModelIndex, std::pair<QVariant, QVariant>> m_indexedValues;
     GenTime m_pos;
     bool m_updateView;
-    QTime m_stamp;
 };
 
 /** @class AssetMultiKeyframeCommand
     @brief \@todo Describe class AssetKeyframeCommand
     @todo Describe class AssetKeyframeCommand
  */
-class AssetMultiKeyframeCommand : public QUndoCommand
+class AssetMultiKeyframeCommand : public AssetParameterCommand
 {
 public:
     AssetMultiKeyframeCommand(const std::shared_ptr<AssetParameterModel> &model, const QList<QModelIndex> &indexes, const QStringList &sourceValues,
@@ -95,19 +108,17 @@ public:
     bool mergeWith(const QUndoCommand *other) override;
 
 private:
-    std::shared_ptr<AssetParameterModel> m_model;
     QList<QModelIndex> m_indexes;
     QStringList m_values;
     QStringList m_oldValues;
     GenTime m_pos;
-    QTime m_stamp;
 };
 
 /** @class AssetUpdateCommand
     @brief \@todo Describe class AssetUpdateCommand
     @todo Describe class AssetUpdateCommand
  */
-class AssetUpdateCommand : public QUndoCommand
+class AssetUpdateCommand : public AssetParameterCommand
 {
 public:
     AssetUpdateCommand(const std::shared_ptr<AssetParameterModel> &model, QVector<QPair<QString, QVariant>> parameters, QUndoCommand *parent = nullptr);
@@ -116,7 +127,6 @@ public:
     int id() const override;
 
 private:
-    std::shared_ptr<AssetParameterModel> m_model;
     QVector<QPair<QString, QVariant>> m_value;
     QVector<QPair<QString, QVariant>> m_oldValue;
 };

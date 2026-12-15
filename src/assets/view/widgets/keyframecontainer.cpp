@@ -966,6 +966,11 @@ void KeyframeContainer::slotUpdateKeyframesFromMonitor(const QPersistentModelInd
 {
     Q_EMIT activateEffect();
     QVariant result = res;
+    // A single Transform keyframe describes the whole clip. Dragging or
+    // resizing a still at a paused playhead must not also animate it from
+    // full size. An explicit second keyframe or live recording opts in.
+    const bool staticTransform = m_neededScene == SceneType::MonitorSceneRotatedGeometry && m_keyframes->singleKeyframe() &&
+                                 !(m_monitorHelper && m_monitorHelper->isPlaying());
     if (m_keyframes->isEmpty()) {
         QStringList updated = res.toString().split(QLatin1Char(' '), Qt::SkipEmptyParts);
         if (updated.count() == 4) {
@@ -985,9 +990,9 @@ void KeyframeContainer::slotUpdateKeyframesFromMonitor(const QPersistentModelInd
             GenTime pos0(m_isRelative ? 0 : pCore->getItemIn(m_model->getOwnerId()), pCore->getCurrentFps());
             m_keyframes->addKeyframe(pos0, KeyframeType::Linear);
             m_keyframes->updateKeyframe(pos0, result, -1, index);
-            // For rotoscoping, don't add a second keyframe at cursor pos
+            // These edits use only the keyframe at the start of the clip.
             auto type = m_model->data(index, AssetParameterModel::TypeRole).value<ParamType>();
-            if (type == ParamType::Roto_spline) {
+            if (type == ParamType::Roto_spline || staticTransform) {
                 if (m_model->monitorId == Kdenlive::ClipMonitor) {
                     // Clip monitor does not always refresh on first keyframe for some reason
                     pCore->getMonitor(m_model->monitorId)->forceMonitorRefresh();
@@ -1002,7 +1007,7 @@ void KeyframeContainer::slotUpdateKeyframesFromMonitor(const QPersistentModelInd
     }
     int framePos = getPosition();
     GenTime pos(framePos, pCore->getCurrentFps());
-    if (KdenliveSettings::autoKeyframe() && m_neededScene != SceneType::MonitorSceneDefault) {
+    if (!staticTransform && KdenliveSettings::autoKeyframe() && m_neededScene != SceneType::MonitorSceneDefault) {
         if (!m_keyframes->hasKeyframe(framePos)) {
             // Auto add keyframe
             m_keyframes->addKeyframe(pos, KeyframeType::Linear);

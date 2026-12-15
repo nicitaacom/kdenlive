@@ -8,8 +8,12 @@
 #include "doc/docundostack.hpp"
 #include "doc/kdenlivedoc.h"
 
+#include "assets/keyframes/model/keyframemodellist.hpp"
+#include "assets/model/assetcommand.hpp"
 #include "cliptools/animationpanel.h"
 #include "cliptools/clipparameters.h"
+#include "cliptools/cliptool.h"
+#include "cliptools/transformedit.h"
 #include "cliptools/transitionduration.h"
 #include "core.h"
 #include "effects/effectsrepository.hpp"
@@ -296,6 +300,106 @@ TEST_CASE("Effects stack", "[Effects]")
         undoStack->undo();
         REQUIRE(model->checkConsistency());
         REQUIRE(model->rowCount() == 1);
+    }
+
+    SECTION("Cancel Transform restores only the active edit")
+    {
+        using namespace ClipTools;
+        const auto stack = timeline->getClipEffectStackModel(cid1);
+        const int start = undoStack->index();
+        REQUIRE(stack->appendEffect(TransformId, true));
+        REQUIRE(stack->rowCount() == 1);
+        auto transform = std::static_pointer_cast<EffectItemModel>(stack->getEffectStackRow(0));
+        transform->prepareKeyframes();
+        const auto rect = transform->getParamIndexFromName(QStringLiteral("rect"));
+        const auto rotation = transform->getParamIndexFromName(QStringLiteral("rotation"));
+        REQUIRE(rect.isValid());
+        REQUIRE(rotation.isValid());
+        const auto keys = transform->getKeyframeModel();
+        const auto pos = GenTime(timeline->getClipIn(cid1), pCore->getCurrentFps());
+        const auto changed = QStringLiteral("185 110 640 360 1");
+        SECTION("Single and multiple parameter edits have independent undo")
+        {
+            AssetCommand single(transform, rect, changed);
+            AssetCommand moved(transform, rect, QStringLiteral("195 105 640 360 1"));
+            AssetMultiCommand combined(transform, {rect, rotation}, {changed, QStringLiteral("10")});
+            CHECK(single.id() != combined.id());
+            CHECK_FALSE(single.mergeWith(&combined));
+            CHECK_FALSE(combined.mergeWith(&single));
+            CHECK(single.mergeWith(&moved));
+        }
+        SECTION("A new transform and all its edits cancel together")
+        {
+            TransformEdit edit(transform, {cid1});
+            REQUIRE(keys->updateKeyframe(pos, changed, -1, rect));
+            REQUIRE(keys->updateKeyframe(pos, 18., -1, rotation));
+            edit.cancel();
+            CHECK(undoStack->index() == start);
+            CHECK(stack->rowCount() == 0);
+            CHECK(stack->checkConsistency());
+        }
+        SECTION("Canceling a new Transform leaves a later effect and its undo history alone")
+        {
+            TransformEdit edit(transform, {cid1});
+            REQUIRE(keys->updateKeyframe(pos, changed, -1, rect));
+            REQUIRE(stack->appendEffect(anEffect));
+            const auto other = stack->getEffectStackRow(1);
+            edit.cancel();
+            REQUIRE(stack->rowCount() == 1);
+            CHECK(stack->getEffectStackRow(0) == other);
+            CHECK(stack->checkConsistency());
+            undoStack->undo();
+            REQUIRE(stack->rowCount() == 2);
+            CHECK(stack->getEffectStackRow(0) == transform);
+            CHECK(stack->getEffectStackRow(1) == other);
+            undoStack->redo();
+            REQUIRE(stack->rowCount() == 1);
+            CHECK(stack->getEffectStackRow(0) == other);
+        }
+        SECTION("An existing transform keeps its original coordinates and rotation")
+        {
+            REQUIRE(keys->updateKeyframe(pos, changed, -1, rect));
+            undoStack->setClean();
+            const auto before = transform->getAllParameters();
+            TransformEdit edit(transform);
+            REQUIRE(keys->updateKeyframe(pos, 14., -1, rotation));
+            REQUIRE(keys->updateKeyframe(pos, QStringLiteral("90 10 400 225 1"), -1, rect));
+            CHECK(transform->getAllParameters() != before);
+            edit.cancel();
+            CHECK(transform->getAllParameters() == before);
+            CHECK(undoStack->isClean());
+            CHECK(stack->rowCount() == 1);
+        }
+        SECTION("Unrelated edits survive cancellation and stay undoable")
+        {
+            TransformEdit edit(transform);
+            const auto before = transform->getAllParameters();
+            REQUIRE(keys->updateKeyframe(pos, changed, -1, rect));
+            REQUIRE(stack->appendEffect(anEffect));
+            REQUIRE(keys->updateKeyframe(pos, 18., -1, rotation));
+            edit.cancel();
+            CHECK(stack->rowCount() == 2);
+            CHECK(transform->getAllParameters() == before);
+            undoStack->undo();
+            CHECK(transform->getAllParameters() != before);
+            undoStack->redo();
+            CHECK(transform->getAllParameters() == before);
+        }
+        SECTION("A second transform on the same frame has independent undo")
+        {
+            REQUIRE(stack->appendEffect(TransformId, true));
+            auto second = std::static_pointer_cast<EffectItemModel>(stack->getEffectStackRow(1));
+            second->prepareKeyframes();
+            const auto rotation2 = second->getParamIndexFromName(QStringLiteral("rotation"));
+            const auto before = second->getAllParameters();
+            REQUIRE(keys->updateKeyframe(pos, 9., -1, rotation));
+            const int first = undoStack->index();
+            REQUIRE(second->getKeyframeModel()->updateKeyframe(pos, -8., -1, rotation2));
+            CHECK(undoStack->index() == first + 1);
+            undoStack->undo();
+            CHECK(keys->getInterpolatedValue(pos, rotation).toDouble() == 9.);
+            CHECK(second->getAllParameters() == before);
+        }
     }
 
     SECTION("Fitted Combo follows the timeline through trims and undo")

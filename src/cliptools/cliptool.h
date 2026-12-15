@@ -6,6 +6,7 @@
 class TimelineWidget;
 
 namespace ClipTools {
+inline const QString TransformId = QStringLiteral("qtblend");
 inline const QString AnimationId = QStringLiteral("clip_animation");
 inline const QString ZoomId = QStringLiteral("smooth_zoom");
 inline const QString ScreenId = QStringLiteral("green_screen");

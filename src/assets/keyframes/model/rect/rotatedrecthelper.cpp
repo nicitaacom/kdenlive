@@ -47,20 +47,19 @@ void RotatedRectHelper::refreshParams(int pos)
     // Find rotation parameter and get its interpolated value
     for (const auto &ix : std::as_const(m_indexes)) {
         const QString name = m_model->data(ix, AssetParameterModel::NameRole).toString();
-        qDebug() << "::: REFRESH PARAM NAME: " << name;
         if (name == QLatin1String("rotation")) {
             rotation = keyframes->getInterpolatedValue(pos, ix).toDouble();
         } else if (name == QLatin1String("rotate_anchor")) {
             const QString anchorData = keyframes->getInterpolatedValue(pos, ix).toString();
-            qDebug() << "::: GOT ANCHOR DATA: " << anchorData;
-            QStringList anchors = anchorData.split(QLatin1Char(' '));
-            rotation_anchor = QPointF(anchors.at(0).toDouble(), anchors.at(1).toDouble());
+            const auto anchors = anchorData.split(QLatin1Char(' '), Qt::SkipEmptyParts);
+            bool validX = false, validY = false;
+            const QPointF point(anchors.value(0).toDouble(&validX), anchors.value(1).toDouble(&validY));
+            if (validX && validY) rotation_anchor = point;
         }
     }
 
     if (m_monitor) {
         m_monitor->setEffectSceneProperty(QStringLiteral("rect_rotation"), rotation);
-        qDebug() << ":::: PASSING ANCHOR: " << rotation_anchor;
         m_monitor->setEffectSceneProperty(QStringLiteral("rect_anchor"), rotation_anchor);
     }
 }
@@ -86,7 +85,7 @@ void RotatedRectHelper::slotUpdateRotationFromMonitorData(double rotation)
     if (!rotationIndex.isValid()) {
         return;
     }
-    m_model->setParameter(QLatin1String("rotation"), QString::number(rotation), true, rotationIndex);
+    // Let the keyframe command capture the previous rotation before writing.
     Q_EMIT updateKeyframeData(rotationIndex, QVariant(rotation));
 }
 

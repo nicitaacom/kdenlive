@@ -161,7 +161,12 @@ one undo step.
 - **Green Screen** supports a sampled color, automatic edge sampling, green
   and blue presets. Inspect **Matte** to see what remains. White stays opaque.
   The checkerboard, black and white backdrops only affect the dialog preview.
-- **Add Captions** (**Ctrl+Shift+T**) accepts one line per caption, short phrases or a multiline
+- **Transform** (**Ctrl+Shift+T**) inserts the same effect as the clip menu.
+  **Enter** or **Ctrl+Enter** keeps the edit and closes the handles. **Esc**
+  cancels a new Transform or restores an existing one. When paused, a single
+  keyframe applies to the whole clip. Add a second keyframe to animate the
+  change. **Ctrl+S** saves the project to disk.
+- **Add Captions** (**Ctrl+Shift+C**) accepts one line per caption, short phrases or a multiline
   caption. Fit the text to a clip or zone, or start at the playhead with a
   fixed time per caption. Press **Ctrl+Enter** in the text box to apply.
   Existing subtitles can use **Animate** in the subtitle panel or **Edit and

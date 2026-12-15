@@ -2614,7 +2614,7 @@ void MainWindow::setupActions()
               Qt::SHIFT | Qt::Key_S);
     auto *addCaptions = new QAction(QIcon::fromTheme(QStringLiteral("add-subtitle")), i18n("Add Captions…"), this);
     actionCollection()->addAction(QStringLiteral("add_captions"), addCaptions);
-    actionCollection()->setDefaultShortcut(addCaptions, QKeySequence(Qt::CTRL | Qt::SHIFT | Qt::Key_T));
+    actionCollection()->setDefaultShortcut(addCaptions, QKeySequence(Qt::CTRL | Qt::SHIFT | Qt::Key_C));
     connect(addCaptions, &QAction::triggered, this, [this] { ClipTools::openCaptions(getCurrentTimeline()); });
     auto *editCaptions = new QAction(QIcon::fromTheme(QStringLiteral("document-edit")), i18n("Edit and Animate Captions…"), this);
     actionCollection()->addAction(QStringLiteral("edit_captions"), editCaptions);
@@ -2647,7 +2647,11 @@ void MainWindow::setupActions()
         auto *action = new QAction(QIcon::fromTheme(icon), title, this);
         actionCollection()->addAction(QStringLiteral("edit_") + id, action);
         connect(action, &QAction::triggered, this, [this, id] { ClipTools::openEditor(getCurrentTimeline(), id); });
+        return action;
     };
+    auto *transform = addClipTool(ClipTools::TransformId, i18n("Transform"), QStringLiteral("transform-scale"));
+    transform->setAutoRepeat(false);
+    actionCollection()->setDefaultShortcut(transform, QKeySequence(Qt::CTRL | Qt::SHIFT | Qt::Key_T));
     addClipTool(ClipTools::AnimationId, i18n("Clip Animation…"), QStringLiteral("media-playlist-repeat"));
     addClipTool(ClipTools::ZoomId, i18n("Zoom and Follow…"), QStringLiteral("zoom-in"));
     addClipTool(ClipTools::ScreenId, i18n("Green Screen…"), QStringLiteral("color-picker"));

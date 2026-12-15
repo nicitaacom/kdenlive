@@ -7,6 +7,7 @@
 #include "assets/assetlist/view/asseticonprovider.hpp"
 #include "assets/assetpanel.hpp"
 #include "assets/view/assetparameterview.hpp"
+#include "cliptools/cliptool.h"
 #include "collapsibleeffectview.hpp"
 #include "core.h"
 #include "effects/effectsrepository.hpp"
@@ -355,6 +356,10 @@ void EffectStackView::launchObjectMask()
 
 void EffectStackView::activateEffect(const QModelIndex &ix, bool active)
 {
+    const auto item = active && ix.isValid() && ix.model() == m_model.get()
+                          ? std::dynamic_pointer_cast<EffectItemModel>(m_model->getEffectStackRow(ix.row()))
+                          : nullptr;
+    m_assetPanel->setTransformEditor(item);
     const QModelIndex mapped = m_filter->mapFromSource(ix);
     m_effectsTree->setCurrentIndex(mapped);
     auto *w = static_cast<CollapsibleEffectView *>(m_effectsTree->indexWidget(mapped));
@@ -394,12 +399,13 @@ void EffectStackView::loadEffects()
     m_model->plugBuiltinEffects();
     int max = m_model->rowCount();
     m_effectsLoaded = false;
-    int active = 0;
-    if (max > 1) {
-        active = qBound(0, m_model->getActiveEffect(), max - 1);
-    } else if (max == 0) {
+    // An explicit -1 closes the monitor handles. Rebuilding the stack must
+    // not silently reactivate the first row after Apply or Cancel.
+    const int active = qMin(m_model->getActiveEffect(), max - 1);
+    if (max == 0) {
         // blank stack
         lock.unlock();
+        m_assetPanel->setTransformEditor(nullptr);
         ObjectId item = m_model->getOwnerId();
         pCore->getMonitor(item.type == KdenliveObjectType::BinClip ? Kdenlive::ClipMonitor : Kdenlive::ProjectMonitor)
             ->slotShowEffectScene(SceneType::MonitorSceneDefault);
@@ -443,6 +449,13 @@ void EffectStackView::loadEffects()
         connect(view, &CollapsibleEffectView::switchHeight, this, &EffectStackView::slotAdjustDelegate, Qt::DirectConnection);
         connect(view, &CollapsibleEffectView::collapseAllEffects, this, &EffectStackView::slotCollapseAllEffects);
         connect(view, &CollapsibleEffectView::activateEffect, this, [this](int row) { m_model->setActiveEffect(row); });
+        if (assetId == ClipTools::TransformId) {
+            connect(effectModel.get(), &AssetParameterModel::enabledChange, view, [this, effectModel](bool) {
+                if (effectModel->isActive() && effectModel->getOwnerId() == stackOwner()) {
+                    m_assetPanel->setTransformEditor(effectModel);
+                }
+            });
+        }
         connect(view, &CollapsibleEffectView::effectNamesUpdated, this,
                 [this]() { Q_EMIT m_model->customDataChanged(QModelIndex(), QModelIndex(), {TimelineModel::EffectNamesRole}); });
         connect(view, &CollapsibleEffectView::createGroup, m_model.get(), &EffectStackModel::slotCreateGroup);
@@ -464,7 +477,7 @@ void EffectStackView::loadEffects()
                 view->updateInOut({p.x(), p.y()}, withUndo);
             }
         });
-        if (active == i && (m_model->getActiveEffect() > -1 || !effectModel->isBuiltIn())) {
+        if (active == i) {
             effectModel->setActive(true);
             activeIndex = ix;
         }
@@ -475,11 +488,9 @@ void EffectStackView::loadEffects()
     }
     lock.unlock();
     if (activeIndex.isValid()) {
-        m_effectsTree->setCurrentIndex(activeIndex);
-        auto *w = static_cast<CollapsibleEffectView *>(m_effectsTree->indexWidget(activeIndex));
-        if (w) {
-            w->slotActivateEffect(true);
-        }
+        activateEffect(m_filter->mapToSource(activeIndex), true);
+    } else {
+        m_assetPanel->setTransformEditor(nullptr);
     }
     Q_EMIT effectsCountChanged();
     qDebug() << "MUTEX UNLOCK!!!!!!!!!!!! loadEffects";

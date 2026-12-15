@@ -115,6 +115,10 @@ void openEditor(TimelineWidget *timeline, const QString &assetId, int clipId, in
         pCore->displayMessage(i18n("Unlock the video track to edit this clip."), InformationMessage, 3500);
         return;
     }
+    if (assetId == TransformId) {
+        timeline->controller()->addEffectToClip(assetId, clipId);
+        return;
+    }
     if (!EffectsRepository::get()->exists(assetId)) {
         KMessageBox::error(timeline, i18n("The clip effect is unavailable. Check that the Kdenlive native effects and data are installed together."));
         return;

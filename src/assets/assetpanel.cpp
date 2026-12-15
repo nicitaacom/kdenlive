@@ -9,6 +9,7 @@
 #include "cliptools/animationpanel.h"
 #include "cliptools/cliptool.h"
 #include "cliptools/transitionduration.h"
+#include "cliptools/transformedit.h"
 #include "core.h"
 #include "definitions.h"
 #include "effects/effectsrepository.hpp"
@@ -20,6 +21,7 @@
 #include "mainwindow.h"
 #include "model/assetparametermodel.hpp"
 #include "monitor/monitor.h"
+#include "monitor/monitormanager.h"
 #include "timeline2/view/timelinewidget.h"
 #include "transitions/transitionsrepository.hpp"
 #include "transitions/view/mixstackview.hpp"
@@ -387,6 +389,21 @@ AssetPanel::AssetPanel(QWidget *parent)
     m_sc->setWidgetResizable(true);
 
     m_lay->addWidget(m_sc);
+    m_transformActions = new QWidget(this);
+    m_transformActions->setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Fixed);
+    auto *transformButtons = new QHBoxLayout(m_transformActions);
+    transformButtons->setContentsMargins(5, 3, 5, 5);
+    auto *applyTransform = new QPushButton(i18n("Apply (Ctrl+Enter)"), m_transformActions);
+    auto *cancelTransform = new QPushButton(i18n("Cancel (Esc)"), m_transformActions);
+    applyTransform->setToolTip(i18n("Keep the Transform and close the handles (Enter or Ctrl+Enter)"));
+    cancelTransform->setToolTip(i18n("Restore the previous Transform (Esc)"));
+    transformButtons->addStretch();
+    transformButtons->addWidget(applyTransform);
+    transformButtons->addWidget(cancelTransform);
+    connect(applyTransform, &QPushButton::clicked, this, [this] { finishTransform(false); });
+    connect(cancelTransform, &QPushButton::clicked, this, [this] { finishTransform(true); });
+    m_transformActions->hide();
+    m_lay->addWidget(m_transformActions);
     m_infoMessage = new KMessageWidget(this);
     m_lay->addWidget(m_infoMessage);
     m_infoMessage->hide();
@@ -423,8 +440,91 @@ AssetPanel::AssetPanel(QWidget *parent)
     connect(&m_dragScrollTimer, &QTimer::timeout, this, &AssetPanel::checkDragScroll);
 }
 
+AssetPanel::~AssetPanel() = default;
+
+void AssetPanel::setTransformEditor(const std::shared_ptr<EffectItemModel> &effect, const QVariantList &inserted)
+{
+    if (!effect || effect->getAssetId() != ClipTools::TransformId || effect->getOwnerId().type != KdenliveObjectType::TimelineClip ||
+        !effect->isAssetEnabled()) {
+        if (m_transform) {
+            qApp->removeEventFilter(this);
+            m_transformActions->hide();
+            m_transform.reset();
+        }
+        return;
+    }
+    if (m_transform && m_transform->effect() == effect && inserted.isEmpty()) return;
+    m_transform = std::make_unique<ClipTools::TransformEdit>(effect, inserted);
+    m_transformActions->show();
+    qApp->installEventFilter(this);
+}
+
+void AssetPanel::finishTransform(bool cancel)
+{
+    if (!m_transform) return;
+    auto *timeline = pCore->window()->getCurrentTimeline();
+    const auto effect = m_transform->effect();
+    const auto owner = effect->getOwnerId();
+    if (!timeline || timeline->model()->uuid() != owner.uuid || !timeline->model()->isClip(owner.itemId) || !effect->isActive()) {
+        setTransformEditor(nullptr);
+        return;
+    }
+    // Focus out commits pending numeric input before accepting or reverting.
+    timeline->focusTimeline();
+    if (!m_transform || m_transform->effect() != effect) return;
+    auto edit = std::move(m_transform);
+    qApp->removeEventFilter(this);
+    m_transformActions->hide();
+    timeline->model()->getClipEffectStack(owner.itemId)->setActiveEffect(-1);
+    pCore->getMonitor(effect->monitorId)->slotShowEffectScene(SceneType::MonitorSceneDefault);
+    if (cancel) {
+        edit->cancel();
+        pCore->monitorManager()->refreshTimelineAfterEffect(pCore->getMonitorPosition());
+    }
+    pCore->window()->showActionStatus(cancel ? i18n("Transform canceled") : i18n("Transform applied"), OperationCompletedMessage, 1800);
+}
+
+bool AssetPanel::handleTransformKey(QEvent *event)
+{
+    const auto *key = static_cast<QKeyEvent *>(event);
+    const auto modifiers = key->modifiers() & ~Qt::KeypadModifier;
+    const bool cancel = modifiers == Qt::NoModifier && key->key() == Qt::Key_Escape;
+    const bool apply = (modifiers == Qt::NoModifier || modifiers == Qt::ControlModifier) &&
+                       (key->key() == Qt::Key_Return || key->key() == Qt::Key_Enter);
+    if ((!apply && !cancel) || QApplication::activeModalWidget() || QApplication::activePopupWidget() || pCore->isMediaCapturing() ||
+        pCore->isMediaMonitoring()) return false;
+    const auto &effect = m_transform->effect();
+    if (!effect->isActive() || !effect->isAssetEnabled() || effect->getOwnerId() != m_effectStackWidget->stackOwner()) return false;
+    // The preview may keep keyboard focus on the timeline. Leave other
+    // panels (in particular bin search, notes and subtitles) alone.
+    auto *focus = QApplication::focusWidget();
+    auto *timeline = pCore->window()->getCurrentTimeline();
+    auto *monitor = pCore->monitorManager()->timelineMonitor();
+    auto inside = [focus](QWidget *widget) { return widget && (widget == focus || widget->isAncestorOf(focus)); };
+    if (!inside(m_effectStackWidget) && !inside(m_transformActions) && !inside(timeline) && !inside(monitor) && focus != pCore->window()) return false;
+    if (!inside(m_effectStackWidget) && !inside(m_transformActions) &&
+        (!monitor || !monitor->effectSceneDisplayed(SceneType::MonitorSceneRotatedGeometry))) return false;
+    event->accept();
+    if (event->type() == QEvent::KeyPress && !key->isAutoRepeat()) {
+        if (apply && modifiers == Qt::NoModifier && inside(m_transformActions)) {
+            if (auto *button = qobject_cast<QPushButton *>(focus)) {
+                button->click();
+                return true;
+            }
+        }
+        finishTransform(cancel);
+    }
+    return true;
+}
+
 bool AssetPanel::eventFilter(QObject *watched, QEvent *event)
 {
+    if (m_transform) {
+        if (event->type() == QEvent::ShortcutOverride || event->type() == QEvent::KeyPress) {
+            return handleTransformKey(event);
+        }
+        return false;
+    }
     if ((event->type() == QEvent::Leave || event->type() == QEvent::Hide) && watched == m_cutTransitionList->viewport()) {
         stopCutPreview();
     }
@@ -713,6 +813,7 @@ void AssetPanel::clear()
     if ((m_effectStackWidget->isVisible() && m_effectStackWidget->isLocked()) || m_maskManager->isLocked()) {
         return;
     }
+    setTransformEditor(nullptr);
     if (m_splitButton->isActive()) {
         m_splitButton->setActive(false);
         processSplitEffect(false);

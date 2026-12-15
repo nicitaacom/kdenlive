@@ -297,6 +297,24 @@ void MainWindow::init()
 
     // Timeline dock
     m_timelineDock = addDock(i18n("Timeline"), QStringLiteral("timeline"), m_timelineToolBarContainer, KDDockWidgets::Location_OnBottom, nullptr);
+    connect(m_timelineTabs, &TimelineTabs::closeTimelineDock, this, [this] { m_timelineDock->close(); });
+    connect(m_timelineTabs, &TimelineTabs::floatTimelineDock, this, [this] { m_timelineDock->floatAction()->trigger(); });
+    connect(m_timelineTabs, &TimelineTabs::dragTimelineDock, this, [this] { m_timelineDock->asDockWidgetController()->startDragging(); });
+    connect(m_timelineTabs, &TimelineTabs::timelineDockMenu, this, [this] {
+        QMenu menu(this);
+        auto *addTab = menu.addMenu(i18n("Add Tab"));
+        const auto docks = findChildren<KDDockWidgets::QtWidgets::DockWidget *>();
+        for (auto *dock : docks) {
+            if (dock != m_timelineDock) {
+                addTab->addAction(dock->title(), this, [this, dock] {
+                    m_timelineDock->asDockWidgetController()->addDockWidgetAsTab(dock->asDockWidgetController());
+                });
+            }
+        }
+        menu.addAction(i18n("Undock Timeline"), this, [this] { m_timelineDock->floatAction()->trigger(); });
+        menu.addAction(i18n("Close Timeline"), m_timelineDock, [this] { m_timelineDock->close(); });
+        menu.exec(QCursor::pos());
+    });
 
     // Project bin
     pCore->bin()->searchLine()->setTextMargins(3, 0, 3, 0);

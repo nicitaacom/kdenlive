@@ -59,12 +59,17 @@ public:
     void buildClipMenu();
     /** @brief Add an action to the clip menu and the timeline background menu before timelines copy them. */
     void addTimelineMenuAction(QAction *action);
+    void setInlineTab(bool enabled);
 
 protected:
     /** @brief Helper function to connect a timeline's signals/slots*/
     void connectTimeline(TimelineWidget *timeline);
 
 Q_SIGNALS:
+    void closeTimelineDock();
+    void floatTimelineDock();
+    void dragTimelineDock();
+    void timelineDockMenu();
     /** @brief Change the level of zoom
         This is an input signal, forwarded to the timelines
      */
@@ -100,6 +105,7 @@ private Q_SLOTS:
     void saveTimelinePreview(const QString &path);
 
 private:
+    bool m_inlineTab{false};
     TimelineWidget *m_activeTimeline;
     QMenu *m_timelineClipMenu{nullptr};
     QMenu *m_timelineCompositionMenu;

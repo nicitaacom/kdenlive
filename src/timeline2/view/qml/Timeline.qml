@@ -33,6 +33,11 @@ Rectangle {
     required property K.SubtitleModel subtitleModel
 
     property bool validMenu: false
+    property bool inlineTimelineTab: false
+    signal closeTimelineDock()
+    signal floatTimelineDock()
+    signal dragTimelineDock()
+    signal timelineDockMenu()
     property var subtitleItem: undefined
     property color textColor: activePalette.text
     property var groupTrimData
@@ -1217,23 +1222,99 @@ Rectangle {
                 width: parent.width
                 height: ruler.height
                 color: root.rulerColor
+                Rectangle {
+                    id: timelineTab
+                    visible: root.inlineTimelineTab
+                    width: visible ? Math.min(root.headerWidth * 0.5, Math.ceil(tabMetrics.advanceWidth) + 36) : 0
+                    anchors.left: parent.left
+                    anchors.top: parent.top
+                    anchors.bottom: parent.bottom
+                    anchors.margins: 2
+                    radius: 4
+                    color: Qt.tint(activePalette.button, Qt.alpha(activePalette.highlight, tabHandle.containsMouse ? 0.22 : 0.12))
+                    border.color: Qt.alpha(activePalette.windowText, 0.18)
+                    TextMetrics {
+                        id: tabMetrics
+                        font: K.UiUtils.smallestReadableFont
+                        text: KI18n.i18n("Timeline")
+                    }
+                    Label {
+                        anchors.left: parent.left
+                        anchors.leftMargin: 8
+                        anchors.right: closeTab.left
+                        anchors.verticalCenter: parent.verticalCenter
+                        font: tabMetrics.font
+                        text: tabMetrics.text
+                        elide: Text.ElideRight
+                    }
+                    Rectangle {
+                        anchors.horizontalCenter: parent.horizontalCenter
+                        anchors.bottom: parent.bottom
+                        width: parent.width - 14
+                        height: 2
+                        color: activePalette.highlight
+                    }
+                    MouseArea {
+                        id: tabHandle
+                        anchors.fill: parent
+                        hoverEnabled: true
+                        cursorShape: Qt.OpenHandCursor
+                        acceptedButtons: Qt.LeftButton | Qt.RightButton | Qt.MiddleButton
+                        property point start
+                        property bool moving: false
+                        onPressed: mouse => {
+                            start = Qt.point(mouse.x, mouse.y)
+                            moving = false
+                        }
+                        onPositionChanged: mouse => {
+                            if (!moving && (pressedButtons & Qt.LeftButton) &&
+                                Math.abs(mouse.x - start.x) + Math.abs(mouse.y - start.y) >= Application.styleHints.startDragDistance) {
+                                moving = true
+                                root.dragTimelineDock()
+                            }
+                        }
+                        onDoubleClicked: mouse => { if (mouse.button === Qt.LeftButton) root.floatTimelineDock() }
+                        onClicked: mouse => {
+                            if (mouse.button === Qt.MiddleButton) root.closeTimelineDock()
+                            else if (mouse.button === Qt.RightButton) root.timelineDockMenu()
+                        }
+                        ToolTip.visible: containsMouse && !pressed
+                        ToolTip.delay: 1000
+                        ToolTip.text: KI18n.i18n("Drag to move the timeline or double-click to undock")
+                    }
+                    ToolButton {
+                        id: closeTab
+                        anchors.right: parent.right
+                        anchors.verticalCenter: parent.verticalCenter
+                        width: Math.min(24, parent.height)
+                        height: parent.height
+                        text: "×"
+                        flat: true
+                        padding: 0
+                        Accessible.name: KI18n.i18n("Close Timeline")
+                        ToolTip.visible: hovered
+                        ToolTip.delay: 600
+                        ToolTip.text: Accessible.name
+                        onClicked: root.closeTimelineDock()
+                    }
+                }
                 ToolButton {
                     text: metrics.elidedText
                     font: K.UiUtils.smallestReadableFont
                     flat: true
                     icon.name: 'tools-wizard'
                     anchors.fill: parent
-                    anchors.leftMargin: 2
+                    anchors.leftMargin: timelineTab.width + 2
                     anchors.rightMargin: 2
                     ToolTip.delay: 1000
                     ToolTip.timeout: 5000
                     ToolTip.visible: hovered
-                    ToolTip.text: KI18n.i18n("Show sequence effects")
+                    ToolTip.text: root.addedSequenceName.length === 0 ? KI18n.i18n("Show sequence effects") : KI18n.i18n("Show effects for %1", root.addedSequenceName)
                     TextMetrics {
                         id: metrics
                         font: K.UiUtils.smallestReadableFont
                         elide: Text.ElideRight
-                        elideWidth: root.headerWidth * 0.8
+                        elideWidth: Math.max(0, root.headerWidth - timelineTab.width - 34)
                         text: root.addedSequenceName.length == 0 ? KI18n.i18n("Sequence") : root.addedSequenceName
                     }
                     onClicked: {

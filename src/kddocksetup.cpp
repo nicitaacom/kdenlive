@@ -11,6 +11,7 @@ SPDX-License-Identifier: GPL-3.0-only OR LicenseRef-KDE-Accepted-GPL
 #include "mainwindow.h"
 #include "monitor/monitor.h"
 #include "monitor/monitorproxy.h"
+#include "timeline2/view/timelinetabs.hpp"
 #include "utils/colorcontrast.h"
 #include "utils/uidensitystyle.h"
 
@@ -456,6 +457,8 @@ public:
             }
         });
         connect(this, &KDDockWidgets::QtWidgets::TabBar::countChanged, this, &KdenliveDockTabBar::connectPreviewTimecode, Qt::QueuedConnection);
+        connect(this, &KDDockWidgets::QtWidgets::TabBar::countChanged, this, &KdenliveDockTabBar::updateTimelineTab, Qt::QueuedConnection);
+        connect(pCore.get(), &Core::hideBars, this, &KdenliveDockTabBar::updateTimelineTab, Qt::QueuedConnection);
     }
 
 protected:
@@ -664,6 +667,42 @@ protected:
     }
 
 private:
+    void updateTimelineTab()
+    {
+        // A lone docked timeline uses the space to the left of Sequence.
+        // Keep the normal dock tabs for floating windows and shared groups.
+        disconnect(m_timelineFloatingConnection);
+        auto *stack = tabWidget();
+        if (!stack) {
+            return;
+        }
+        bool compact = false;
+        for (int i = 0; i < count(); ++i) {
+            auto *dock = tabBar()->dockWidgetAt(i);
+            if (!dock || dock->uniqueName() != QLatin1String("timeline")) {
+                continue;
+            }
+            auto *view = static_cast<KDDockWidgets::QtWidgets::DockWidget *>(KDDockWidgets::QtCommon::View_qt::asQWidget(dock));
+            m_timelineFloatingConnection = connect(view, &KDDockWidgets::QtWidgets::DockWidget::isFloatingChanged, this,
+                                                   &KdenliveDockTabBar::updateTimelineTab, Qt::QueuedConnection);
+            if (auto *tabs = view->findChild<TimelineTabs *>()) {
+                compact = count() == 1 && dock->isInMainWindow();
+                tabs->setInlineTab(compact);
+            }
+            break;
+        }
+        if (compact && !stack->tabBarAutoHide()) {
+            stack->setTabBarAutoHide(true);
+            m_hidTimelineBar = true;
+        } else if (!compact && m_hidTimelineBar) {
+            stack->setTabBarAutoHide(false);
+            m_hidTimelineBar = false;
+        }
+    }
+
+    QMetaObject::Connection m_timelineFloatingConnection;
+    bool m_hidTimelineBar{false};
+
     bool isPreviewTab(int index) const
     {
         const auto *dock = tabBar()->dockWidgetAt(index);

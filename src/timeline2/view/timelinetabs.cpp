@@ -24,6 +24,7 @@
 #include <QInputDialog>
 #include <QMenu>
 #include <QPainter>
+#include <QQuickItem>
 
 TimelineContainer::TimelineContainer(QWidget *parent)
     : QWidget(parent)
@@ -117,6 +118,16 @@ void TimelineTabs::setModified(const QUuid &uuid, bool modified)
     }
 }
 
+void TimelineTabs::setInlineTab(bool enabled)
+{
+    m_inlineTab = enabled;
+    for (int i = 0; i < count(); ++i) {
+        if (auto *root = static_cast<TimelineWidget *>(widget(i))->rootObject()) {
+            root->setProperty("inlineTimelineTab", enabled);
+        }
+    }
+}
+
 TimelineWidget *TimelineTabs::addTimeline(const QUuid uuid, int ix, const QString &tabName, std::shared_ptr<TimelineItemModel> timelineModel,
                                           MonitorProxy *proxy, bool openInMonitor, bool previewEnabled)
 {
@@ -129,6 +140,12 @@ TimelineWidget *TimelineTabs::addTimeline(const QUuid uuid, int ix, const QStrin
     newTimeline->setTimelineMenu(m_timelineClipMenu, m_timelineCompositionMenu, m_timelineMenu, m_guideMenu, m_timelineRulerMenu, m_editGuideAction,
                                  m_headerMenu, m_thumbsMenu, m_timelineSubtitleClipMenu, m_timelineAddClipMenu);
     newTimeline->setModel(timelineModel, proxy, previewEnabled);
+    auto *root = newTimeline->rootObject();
+    root->setProperty("inlineTimelineTab", m_inlineTab);
+    connect(root, SIGNAL(closeTimelineDock()), this, SIGNAL(closeTimelineDock()));
+    connect(root, SIGNAL(floatTimelineDock()), this, SIGNAL(floatTimelineDock()));
+    connect(root, SIGNAL(dragTimelineDock()), this, SIGNAL(dragTimelineDock()));
+    connect(root, SIGNAL(timelineDockMenu()), this, SIGNAL(timelineDockMenu()));
     int newIndex = 0;
     if (ix == -1 || ix >= count()) {
         newIndex = addTab(newTimeline, tabName);

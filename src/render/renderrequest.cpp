@@ -250,7 +250,12 @@ std::vector<RenderRequest::RenderJob> RenderRequest::process()
         // set parameters
         setDocGeneralParams(sectionDoc, section.in, section.out);
         qDebug() << "::: CREATED JOB WITH OUTPUT: " << outputPath;
+        const size_t firstJob = jobs.size();
         createRenderJobs(jobs, sectionDoc, newPlaylistPath, outputPath, subtitleFile, currentUuid);
+        for (size_t jobIndex = firstJob; jobIndex < jobs.size(); ++jobIndex) {
+            jobs[jobIndex].in = section.in;
+            jobs[jobIndex].out = section.out;
+        }
     }
 
     return jobs;

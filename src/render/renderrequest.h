@@ -25,6 +25,9 @@ public:
         QString outputFile;
         /** @brief The path to the subtitle file used on rendering */
         QString subtitlePath;
+        /** @brief Timeline range for this job, with an inclusive out point. */
+        int in = -1;
+        int out = -1;
     };
 
     /** @brief Set frame range that should be rendered

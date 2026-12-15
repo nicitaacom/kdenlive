@@ -53,6 +53,7 @@
 #include <QDomDocument>
 #include <QFileIconProvider>
 #include <QFileInfo>
+#include <QGraphicsOpacityEffect>
 #include <QHeaderView>
 #include <QHelpEvent>
 #include <QInputDialog>
@@ -62,6 +63,7 @@
 #include <QMenu>
 #include <QMimeDatabase>
 #include <QProcess>
+#include <QPushButton>
 #include <QScreen>
 #include <QScrollBar>
 #include <QStandardPaths>
@@ -70,6 +72,7 @@
 #include <QTemporaryFile>
 #include <QThread>
 #include <QToolTip>
+#include <QToolButton>
 #include <QTreeWidgetItem>
 #include <QtGlobal>
 
@@ -87,6 +90,30 @@
 enum JOBSTATUS { WAITINGJOB = 0, STARTINGJOB, RUNNINGJOB, FINISHEDJOB, FAILEDJOB, ABORTEDJOB };
 
 namespace {
+
+class DisabledButtonOpacity : public QObject
+{
+public:
+    explicit DisabledButtonOpacity(QObject *parent) : QObject(parent) {}
+
+    void watch(QAbstractButton *button)
+    {
+        auto *effect = new QGraphicsOpacityEffect(button);
+        effect->setOpacity(button->isEnabled() ? 1.0 : 0.5);
+        button->setGraphicsEffect(effect);
+        button->installEventFilter(this);
+    }
+
+protected:
+    bool eventFilter(QObject *object, QEvent *event) override
+    {
+        if (event->type() == QEvent::EnabledChange) {
+            auto *button = static_cast<QAbstractButton *>(object);
+            static_cast<QGraphicsOpacityEffect *>(button->graphicsEffect())->setOpacity(button->isEnabled() ? 1.0 : 0.5);
+        }
+        return QObject::eventFilter(object, event);
+    }
+};
 
 QRect renderRowContent(const QStyleOptionViewItem &option)
 {
@@ -179,7 +206,11 @@ bool RenderViewDelegate::editorEvent(QEvent *event, QAbstractItemModel *model, c
 QSize RenderViewDelegate::sizeHint(const QStyleOptionViewItem &option, const QModelIndex &index) const
 {
     QSize size = QStyledItemDelegate::sizeHint(option, index);
-    size.setHeight(option.fontMetrics.height() * (m_scriptList ? 2 : 3) + 18);
+    // Both columns must report the same height, including when the view asks
+    // for the icon column before it asks for the job details column.
+    const QModelIndex details = index.siblingAtColumn(1);
+    const int lines = m_scriptList ? 2 : (details.data(RenderWidget::RangeRole).toString().isEmpty() ? 3 : 4);
+    size.setHeight(option.fontMetrics.height() * lines + 18);
     return size;
 }
 
@@ -208,7 +239,7 @@ void RenderViewDelegate::paint(QPainter *painter, const QStyleOptionViewItem &op
     if (index.column() == 0) {
         const QIcon icon = index.data(Qt::DecorationRole).value<QIcon>();
         const auto *style = option.widget ? option.widget->style() : QApplication::style();
-        const int size = style->pixelMetric(QStyle::PM_SmallIconSize, &option, option.widget);
+        const int size = style->pixelMetric(QStyle::PM_SmallIconSize, &option, option.widget) + 4;
         const QRect rect = QStyle::alignedRect(option.direction, Qt::AlignCenter, QSize(size, size), option.rect);
         icon.paint(painter, rect);
         painter->restore();
@@ -216,11 +247,22 @@ void RenderViewDelegate::paint(QPainter *painter, const QStyleOptionViewItem &op
     }
 
     const QRect content = renderRowContent(option);
-    const auto alignment = QStyle::visualAlignment(option.direction, Qt::AlignLeft) | Qt::AlignVCenter;
+    const auto alignment = QStyle::visualAlignment(option.direction, Qt::AlignLeft) | Qt::AlignVCenter | Qt::TextSingleLine;
     const QFontMetrics metrics(option.font);
     const auto drawElided = [&](const QRect &rect, const QString &text, Qt::TextElideMode elideMode = Qt::ElideRight) {
+        QString singleLine = text;
+        for (qsizetype i = 0; i < singleLine.size(); ++i) {
+            const QChar character = singleLine.at(i);
+            if (character == QLatin1Char('\n') || character == QLatin1Char('\r') || character == QLatin1Char('\t') ||
+                character == QChar::LineSeparator || character == QChar::ParagraphSeparator) {
+                singleLine[i] = QLatin1Char(' ');
+            }
+        }
         const QFontMetrics textMetrics(painter->font());
-        painter->drawText(rect, alignment, textMetrics.elidedText(text, elideMode, rect.width()));
+        painter->save();
+        painter->setClipRect(rect, Qt::IntersectClip);
+        painter->drawText(rect, alignment, textMetrics.elidedText(singleLine, elideMode, rect.width()));
+        painter->restore();
     };
 
     QFont titleFont = option.font;
@@ -250,6 +292,11 @@ void RenderViewDelegate::paint(QPainter *painter, const QStyleOptionViewItem &op
         status = i18nc("Render job status and track information", "%1 · %2", status, extra);
     }
     drawElided(subtitle, status);
+
+    const QString range = index.data(RenderWidget::RangeRole).toString();
+    if (!range.isEmpty()) {
+        drawElided(subtitle.translated(0, metrics.height()), range);
+    }
 
     const QRect footer = renderRowFooter(option);
     const RenderJobLinks links = renderJobLinks(option, index);
@@ -346,6 +393,12 @@ RenderWidget::RenderWidget(bool enableProxy, QWidget *parent)
     , m_blockProcessing(false)
 {
     m_view.setupUi(this);
+    auto *buttonOpacity = new DisabledButtonOpacity(this);
+    for (auto *button : findChildren<QAbstractButton *>()) {
+        if (qobject_cast<QPushButton *>(button) || qobject_cast<QToolButton *>(button)) {
+            buttonOpacity->watch(button);
+        }
+    }
     auto *tabs = m_view.tabWidget->tabBar();
     tabs->setExpanding(false);
     tabs->setDrawBase(false);
@@ -1296,6 +1349,14 @@ RenderJobItem *RenderWidget::createRenderJob(const RenderRequest::RenderJob &job
     renderItem->setData(1, LastTimeRole, t);
     renderItem->setData(1, LastFrameRole, 0);
     renderItem->setData(1, PlaylistFileRole, job.playlistPath);
+    if (job.in >= 0 && job.out >= job.in) {
+        // The render request uses an inclusive last frame; show the end boundary
+        // as used by the timeline's selected zone.
+        renderItem->setData(1, RangeRole,
+                            i18nc("Timeline range being rendered", "Rendering %1 – %2",
+                                  pCore->timecode().getDisplayTimecodeFromFrames(job.in, false),
+                                  pCore->timecode().getDisplayTimecodeFromFrames(job.out + 1, false)));
+    }
     if (job.outputFile != job.outputPath) {
         renderItem->setData(1, TwoPassRole, 1);
     }

@@ -86,7 +86,8 @@ public:
         TwoPassRole,
         RendererPidRole,
         RendererProcessGroupRole,
-        RendererSessionRole
+        RendererSessionRole,
+        RangeRole
     };
 
     explicit RenderWidget(bool enableProxy, QWidget *parent = nullptr);

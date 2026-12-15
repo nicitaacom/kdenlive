@@ -108,6 +108,79 @@ TEST_CASE("Cache insert-remove", "[Cache]")
         ThumbnailCache::get()->storeThumbnail(binId, 0, img, false);
         REQUIRE(ThumbnailCache::get()->checkIntegrity());
     }
+    SECTION("Repeated access keeps the most recent frames and supports partial invalidation")
+    {
+        auto &cache = ThumbnailCache::get();
+        cache->clearCache();
+        // Two 4 MB thumbnails fit in the 10 MB cache. Accessing the first
+        // twice should protect it when a third thumbnail is inserted.
+        QImage img(1000, 1000, QImage::Format_ARGB32_Premultiplied);
+        img.fill(Qt::red);
+        cache->storeThumbnail(binId, 0, img, false);
+        cache->storeThumbnail(binId, 1, img, false);
+        REQUIRE(cache->getThumbnail(binId, 0, true) == img);
+        REQUIRE(cache->getThumbnail(binId, 0, true) == img);
+        cache->storeThumbnail(binId, 2, img, false);
+        REQUIRE(cache->hasThumbnail(binId, 0, true));
+        REQUIRE_FALSE(cache->hasThumbnail(binId, 1, true));
+        REQUIRE(cache->hasThumbnail(binId, 2, true));
+        cache->invalidateThumbsForClip(binId, {0, 1});
+        REQUIRE_FALSE(cache->hasThumbnail(binId, 0, true));
+        REQUIRE(cache->hasThumbnail(binId, 2, true));
+        cache->invalidateThumbsForClip(binId);
+        REQUIRE_FALSE(cache->hasThumbnail(binId, 2, true));
+        REQUIRE(cache->checkIntegrity());
+    }
+    SECTION("A late render cannot replace a newer thumbnail")
+    {
+        auto &cache = ThumbnailCache::get();
+        const auto clip = binModel->getClipByBinID(binId);
+        const QString current = clip->hashForThumbs();
+        REQUIRE_FALSE(current.isEmpty());
+        QImage img(100, 100, QImage::Format_ARGB32_Premultiplied);
+        img.fill(Qt::blue);
+        cache->storeThumbnail(binId, 3, img, false, current);
+        img.fill(Qt::red);
+        cache->storeThumbnail(binId, 3, img, false, QStringLiteral("outdated"));
+        CHECK(cache->getThumbnail(binId, 3, true).pixelColor(0, 0) == Qt::blue);
+    }
+    SECTION("Concurrent title thumbnails use isolated graphic scenes")
+    {
+        REQUIRE(KThumb::mayRenderTitle(ClipType::Text));
+        REQUIRE(KThumb::mayRenderTitle(ClipType::TextTemplate));
+        REQUIRE(KThumb::mayRenderTitle(ClipType::Timeline));
+        REQUIRE_FALSE(KThumb::mayRenderTitle(ClipType::AV));
+        REQUIRE_FALSE(KThumb::mayRenderTitle(ClipType::Image));
+        const auto draw = [](int number) {
+            const auto xml = QStringLiteral("<kdenlivetitle duration=\"50\" width=\"720\" height=\"576\" out=\"49\">"
+                                            "<item type=\"QGraphicsTextItem\" z-index=\"0\"><position x=\"40\" y=\"60\">"
+                                            "<transform>1,0,0,0,1,0,0,0,1</transform></position>"
+                                            "<content font=\"DejaVu Sans\" font-pixel-size=\"84\" font-color=\"255,255,255,255\">Title %1</content></item>"
+                                            "<background color=\"0,0,0,0\"/></kdenlivetitle>").arg(number);
+            auto source = std::make_unique<Mlt::Producer>(pCore->thumbProfile(), "kdenlivetitle");
+            source->set("xmldata", xml.toUtf8().constData());
+            return KThumb::renderThumbnail(std::move(source), ClipType::Text, 0);
+        };
+        const auto first = draw(1);
+        const auto second = draw(2);
+        REQUIRE_FALSE(first.isNull());
+        REQUIRE_FALSE(second.isNull());
+        REQUIRE(first != second);
+        std::vector<std::future<bool>> workers;
+        for (int i = 0; i < 4; ++i) {
+            workers.emplace_back(std::async(std::launch::async, [&, i] {
+                for (int j = 0; j < 8; ++j) {
+                    if ((i + j) % 2 ? draw(1) != first : draw(2) != second) {
+                        return false;
+                    }
+                }
+                return true;
+            }));
+        }
+        for (auto &worker : workers) {
+            REQUIRE(worker.get());
+        }
+    }
     pCore->projectManager()->closeCurrentDocument(false, false);
 }
 
@@ -141,6 +214,8 @@ TEST_CASE("getAudioKey() should dereference `ok` param", "ThumbnailCache") {
         bool ok = true;
         KdenliveTests::getAudioKey(QStringLiteral("nonexistent-key"), &ok);
         REQUIRE(ok == false);
+        REQUIRE_FALSE(ThumbnailCache::get()->hasThumbnail(QStringLiteral("nonexistent-key"), -1));
+        REQUIRE(ThumbnailCache::get()->getAudioThumbnail(QStringLiteral("nonexistent-key")).isNull());
     }
     SECTION("Request valid id")
     {

@@ -47,6 +47,10 @@
 #include <QKeyEvent>
 #include <QMenu>
 #include <QMimeData>
+#include <QPixmapCache>
+#include <QScreen>
+#include <QShortcut>
+#include <QSignalBlocker>
 #include <QSpinBox>
 #include <QTextBlockFormat>
 #include <QTextCursor>
@@ -98,6 +102,12 @@ TitleWidget::TitleWidget(const QUrl &url, QString projectTitlePath, Monitor *mon
     , m_guides(QList<QGraphicsLineItem *>())
 {
     setupUi(this);
+    splitter->setStretchFactor(0, 1);
+    splitter->setStretchFactor(1, 0);
+    gridLayout_7->setRowStretch(8, 1);
+    frame_toolbar->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
+    tabWidget->setMinimumWidth(std::max(tabWidget->tabBar()->sizeHint().width() + 8,
+                                       advancedContents->minimumSizeHint().width() + style()->pixelMetric(QStyle::PM_ScrollBarExtent) + 10));
     if (TITLERVERSION == 0) {
         if (KdenliveSettings::titlerVersion() < 600) {
             // Check version of the titler module
@@ -109,7 +119,6 @@ TitleWidget::TitleWidget(const QUrl &url, QString projectTitlePath, Monitor *mon
     setMinimumSize(200, 200);
     setFont(QFontDatabase::systemFont(QFontDatabase::SmallestReadableFont));
     frame_properties->setEnabled(false);
-    frame_properties->setFixedHeight(frame_toolbar->height());
     int size = style()->pixelMetric(QStyle::PM_SmallIconSize);
     QSize iconSize(size, size);
 
@@ -181,7 +190,6 @@ TitleWidget::TitleWidget(const QUrl &url, QString projectTitlePath, Monitor *mon
     QSize profileSize = pCore->getCurrentFrameSize();
     m_frameWidth = qRound(profileSize.height() * pCore->getCurrentDar());
     m_frameHeight = profileSize.height();
-    showToolbars(GraphicsSceneRectMove::TITLE_SELECT);
 
     splitter->setStretchFactor(0, 20);
 
@@ -201,6 +209,26 @@ TitleWidget::TitleWidget(const QUrl &url, QString projectTitlePath, Monitor *mon
     connect(shadowX, static_cast<void (QSpinBox::*)(int)>(&QSpinBox::valueChanged), this, &TitleWidget::slotUpdateShadow);
     connect(shadowY, static_cast<void (QSpinBox::*)(int)>(&QSpinBox::valueChanged), this, &TitleWidget::slotUpdateShadow);
 
+    quickReveal->addItems({i18n("Instant"), i18n("By letter"), i18n("By word"), i18n("By line")});
+    quickReveal->setToolTip(i18n("Reveal text during playback. Fine-tune the typewriter effect in Advanced."));
+    revealInterval->setRange(1. / m_fps, tw_sb_step->maximum() / m_fps);
+    revealInterval->setSingleStep(1. / m_fps);
+    connect(quickReveal, &QComboBox::currentIndexChanged, this, [this](int index) {
+        if (index < 0) return;
+        const QSignalBlocker blockBox(typewriterBox), blockStep(tw_sb_step), blockLetters(tw_rd_char),
+            blockWords(tw_rd_word), blockLines(tw_rd_line), blockCustom(tw_rd_custom);
+        typewriterBox->setChecked(index != 0);
+        if (index != 0) {
+            (index == 1 ? tw_rd_char : index == 2 ? tw_rd_word : tw_rd_line)->setChecked(true);
+            tw_sb_step->setValue(qRound(m_fps * (index == 1 ? .06 : index == 2 ? .20 : .60)));
+        }
+        slotUpdateTW();
+    });
+    connect(revealInterval, &QDoubleSpinBox::valueChanged, this, [this](double seconds) {
+        tw_sb_step->setValue(qRound(seconds * m_fps));
+        syncReveal();
+    });
+    syncReveal();
     connect(typewriterBox, &QGroupBox::toggled, this, &TitleWidget::slotUpdateTW);
     connect(tw_sb_step, static_cast<void (QSpinBox::*)(int)>(&QSpinBox::valueChanged), this, &TitleWidget::slotUpdateTW);
     connect(tw_sb_sigma, static_cast<void (QSpinBox::*)(int)>(&QSpinBox::valueChanged), this, &TitleWidget::slotUpdateTW);
@@ -268,16 +296,16 @@ TitleWidget::TitleWidget(const QUrl &url, QString projectTitlePath, Monitor *mon
     connect(edit_rect_gradient, &QAbstractButton::clicked, this, &TitleWidget::slotEditGradient);
     connect(preserveAspectRatio, &QCheckBox::checkStateChanged, this, &TitleWidget::updateItemRatio);
     displayBg->setChecked(KdenliveSettings::titlerShowbg());
-    m_timePos->setEnabled(KdenliveSettings::titlerShowbg());
+    timecode_frame->setVisible(displayBg->isChecked());
     connect(displayBg, &QCheckBox::checkStateChanged, this, [&](Qt::CheckState state) {
         KdenliveSettings::setTitlerShowbg(state == Qt::Checked);
-        bgBox->setEnabled(!KdenliveSettings::titlerShowbg());
-        m_timePos->setEnabled(KdenliveSettings::titlerShowbg());
+        bgBox->setVisible(state != Qt::Checked);
+        timecode_frame->setVisible(state == Qt::Checked);
         displayBackgroundFrame();
     });
 
     bgBox->setCurrentIndex(KdenliveSettings::titlerbg());
-    bgBox->setEnabled(!KdenliveSettings::titlerShowbg());
+    bgBox->setVisible(!displayBg->isChecked());
     connect(bgBox, static_cast<void (QComboBox::*)(int)>(&QComboBox::currentIndexChanged), this, [&](int ix) {
         KdenliveSettings::setTitlerbg(ix);
         displayBackgroundFrame();
@@ -294,7 +322,9 @@ TitleWidget::TitleWidget(const QUrl &url, QString projectTitlePath, Monitor *mon
     font_weight_box->addItem(i18nc("Font style", "Demi-Bold"), QFont::DemiBold);
     font_weight_box->addItem(i18nc("Font style", "Bold"), QFont::Bold);
     font_weight_box->addItem(i18nc("Font style", "Black"), QFont::Black);
-    font_weight_box->setToolTip(i18n("Font weight"));
+    font_weight_box->setToolTip(i18n("Font weight (Ctrl+B toggles bold)"));
+    buttonItalic->setToolTip(i18n("Italic (Ctrl+I)"));
+    buttonUnder->setToolTip(i18n("Underline (Ctrl+U)"));
     font_weight_box->setCurrentIndex(1);
     font_weight_box->blockSignals(false);
 
@@ -456,14 +486,26 @@ TitleWidget::TitleWidget(const QUrl &url, QString projectTitlePath, Monitor *mon
 
     // initialize graphic scene
     m_scene = new GraphicsSceneRectMove(TITLERVERSION, m_frameWidth, m_frameHeight, this);
+    showToolbars(GraphicsSceneRectMove::TITLE_SELECT);
     graphicsView->setScene(m_scene);
     graphicsView->setAcceptDrops(true);
     graphicsView->setMouseTracking(true);
-    graphicsView->setViewportUpdateMode(QGraphicsView::FullViewportUpdate);
+    graphicsView->setViewportUpdateMode(QGraphicsView::BoundingRectViewportUpdate);
     graphicsView->setDragMode(QGraphicsView::RubberBandDrag);
     graphicsView->setRubberBandSelectionMode(Qt::ContainsItemBoundingRect);
     m_titledocument.setScene(m_scene, m_frameWidth, m_frameHeight);
-    connect(m_scene, &QGraphicsScene::changed, this, &TitleWidget::slotChanged);
+    // Cursor blinking and panning should not recompute the text layout.
+    connect(quickText, &QPlainTextEdit::textChanged, this, &TitleWidget::editTitleText);
+    quickText->setFont(QFontDatabase::systemFont(QFontDatabase::GeneralFont));
+    quickText->installEventFilter(this);
+    new QShortcut(QKeySequence(Qt::CTRL | Qt::Key_L), this, [this] {
+        if (toolbar_stack->currentWidget() == text && quickText->isEnabled()) {
+            tabWidget->setCurrentWidget(tab_properties);
+            quickText->setFocus();
+            quickText->selectAll();
+        }
+    });
+    quickText->setToolTip(i18n("Ctrl+L selects the title text. Enter adds a line. Ctrl+Enter applies the title."));
     connect(m_scene, &GraphicsSceneRectMove::copy, this, &TitleWidget::slotCopy);
     connect(m_scene, &GraphicsSceneRectMove::paste, this, &TitleWidget::slotPaste);
     connect(m_scene, &GraphicsSceneRectMove::addImage, this, &TitleWidget::addImageToScene);
@@ -483,6 +525,10 @@ TitleWidget::TitleWidget(const QUrl &url, QString projectTitlePath, Monitor *mon
     // Guides
     connect(show_guides, &QCheckBox::checkStateChanged, this, &TitleWidget::showGuides);
     show_guides->setChecked(KdenliveSettings::titlerShowGuides());
+    for (QWidget *control : QList<QWidget *>{hguides, vguides, guideColor}) {
+        control->setVisible(show_guides->isChecked());
+        connect(show_guides, &QCheckBox::toggled, control, &QWidget::setVisible);
+    }
     hguides->setValue(KdenliveSettings::titlerHGuides());
     vguides->setValue(KdenliveSettings::titlerVGuides());
     guideColor->setColor(KdenliveSettings::titleGuideColor());
@@ -560,7 +606,7 @@ TitleWidget::TitleWidget(const QUrl &url, QString projectTitlePath, Monitor *mon
     createButton->setEnabled(KdenliveSettings::producerslist().contains(QStringLiteral("kdenlivetitle")));
     auto *addMenu = new QMenu(this);
     addMenu->addAction(i18n("Save and add to project"));
-    m_createTitleAction = new QAction(i18n("Create Title"), this);
+    m_createTitleAction = new QAction(i18nc("@action:button", "Create Title  (Ctrl+Enter)"), this);
     createButton->setMenu(addMenu);
     connect(addMenu, &QMenu::triggered, this, [this]() {
         const QUrl url = saveTitle();
@@ -570,6 +616,10 @@ TitleWidget::TitleWidget(const QUrl &url, QString projectTitlePath, Monitor *mon
         }
     });
     createButton->setDefaultAction(m_createTitleAction);
+    createButton->setSizePolicy(QSizePolicy::Minimum, QSizePolicy::Fixed);
+    createButton->setProperty("kdenlivePrimary", true);
+    m_createTitleAction->setToolTip(i18n("Apply title (Ctrl+Enter)"));
+    cancelButton->setToolTip(i18n("Cancel (Esc)"));
     connect(m_createTitleAction, &QAction::triggered, this, [this]() { done(QDialog::Accepted); });
     connect(cancelButton, &QPushButton::clicked, this, [this]() { done(QDialog::Rejected); });
     refreshTitleTemplates(m_projectTitlePath);
@@ -603,7 +653,10 @@ TitleWidget::TitleWidget(const QUrl &url, QString projectTitlePath, Monitor *mon
 
     // templateBox->setIconSize(QSize(60,60));
     refreshTemplateBoxContents();
-    m_lastDocumentHash = QCryptographicHash::hash(xml().toString().toLatin1(), QCryptographicHash::Md5).toHex();
+    m_lastDocumentHash = QCryptographicHash::hash(xml().toByteArray(), QCryptographicHash::Md5).toHex();
+    if (quickText->isEnabled() && !quickText->isHidden()) {
+        quickText->setFocus();
+    }
 }
 
 TitleWidget::~TitleWidget()
@@ -785,33 +838,27 @@ QStringList TitleWidget::extractFontList(const QString &xml)
 // static
 void TitleWidget::refreshTitleTemplates(const QString &projectPath)
 {
-    QStringList filters = QStringList() << QStringLiteral("*.kdenlivetitle");
+    const QStringList filters{QStringLiteral("*.kdenlivetitle")};
     titleTemplates.clear();
-
-    // project templates
-    QDir dir(projectPath);
-    QStringList templateFiles = dir.entryList(filters, QDir::Files);
-    for (const QString &fname : std::as_const(templateFiles)) {
-        TitleTemplate t;
-        t.name = fname;
-        t.file = dir.absoluteFilePath(fname);
-        t.icon = QIcon(KThumb::getImage(QUrl::fromLocalFile(t.file), 0, 60, -1));
-        titleTemplates.append(t);
-    }
-
-    // system templates
     QStringList currentTitleTemplates =
         QStandardPaths::locateAll(QStandardPaths::AppLocalDataLocation, QStringLiteral("titles/"), QStandardPaths::LocateDirectory);
+    if (!projectPath.isEmpty()) {
+        currentTitleTemplates.prepend(projectPath);
+    }
     currentTitleTemplates.removeDuplicates();
     for (const QString &folderpath : std::as_const(currentTitleTemplates)) {
-        QDir folder(folderpath);
-        QStringList filenames = folder.entryList(filters, QDir::Files);
-        for (const QString &fname : std::as_const(filenames)) {
-            TitleTemplate t;
-            t.name = fname;
-            t.file = folder.absoluteFilePath(fname);
-            t.icon = QIcon(KThumb::getImage(QUrl::fromLocalFile(t.file), 0, 60, -1));
-            titleTemplates.append(t);
+        const auto files = QDir(folderpath).entryInfoList(filters, QDir::Files);
+        for (const auto &file : files) {
+            const auto path = file.absoluteFilePath();
+            const auto key = QStringLiteral("title-template:%1:%2:%3").arg(path).arg(file.size()).arg(file.lastModified().toMSecsSinceEpoch());
+            QPixmap thumbnail;
+            if (!QPixmapCache::find(key, &thumbnail)) {
+                thumbnail = KThumb::getImage(QUrl::fromLocalFile(path), 0, 60, -1);
+                if (!thumbnail.isNull()) {
+                    QPixmapCache::insert(key, thumbnail);
+                }
+            }
+            titleTemplates.append({file.fileName(), path, QIcon(thumbnail)});
         }
     }
 }
@@ -820,7 +867,7 @@ void TitleWidget::templateIndexChanged(int index)
 {
     QString item = templateBox->itemData(index).toString();
     if (!item.isEmpty()) {
-        if (m_lastDocumentHash != QCryptographicHash::hash(xml().toString().toLatin1(), QCryptographicHash::Md5).toHex()) {
+        if (m_lastDocumentHash != QCryptographicHash::hash(xml().toByteArray(), QCryptographicHash::Md5).toHex()) {
             if (KMessageBox::warningContinueCancel(this, i18n("Do you really want to load a new template? Changes in this title will be lost!")) !=
                 KMessageBox::Continue) {
                 return;
@@ -838,7 +885,7 @@ void TitleWidget::templateIndexChanged(int index)
                 i->setProperty("templateText", i->toHtml());
             }
         }
-        m_lastDocumentHash = QCryptographicHash::hash(xml().toString().toLatin1(), QCryptographicHash::Md5).toHex();
+        m_lastDocumentHash = QCryptographicHash::hash(xml().toByteArray(), QCryptographicHash::Md5).toHex();
     }
 }
 // virtual
@@ -847,9 +894,30 @@ void TitleWidget::resizeEvent(QResizeEvent * /*event*/)
     // slotAdjustZoom();
 }
 // virtual
+bool TitleWidget::eventFilter(QObject *watched, QEvent *event)
+{
+    if (watched == quickText && (event->type() == QEvent::ShortcutOverride || event->type() == QEvent::KeyPress)) {
+        auto *key = static_cast<QKeyEvent *>(event);
+        const bool bold = key->matches(QKeySequence::Bold);
+        const bool italic = key->matches(QKeySequence::Italic);
+        if (bold || italic || key->matches(QKeySequence::Underline)) {
+            event->accept();
+            if (event->type() == QEvent::KeyPress && !key->isAutoRepeat()) {
+                if (bold) {
+                    setFontBoxWeight(font_weight_box->currentData().toInt() >= QFont::Bold ? QFont::Normal : QFont::Bold);
+                } else {
+                    (italic ? buttonItalic : buttonUnder)->click();
+                }
+            }
+            return true;
+        }
+    }
+    return QDialog::eventFilter(watched, event);
+}
+
 void TitleWidget::keyPressEvent(QKeyEvent *e)
 {
-    if (e->key() != Qt::Key_Escape && e->key() != Qt::Key_Return && e->key() != Qt::Key_Enter) {
+    if (e->key() != Qt::Key_Return && e->key() != Qt::Key_Enter) {
         QDialog::keyPressEvent(e);
     }
 }
@@ -1007,6 +1075,12 @@ void TitleWidget::showToolbars(GraphicsSceneRectMove::TITLETOOL toolType)
         toolbar_stack->setCurrentIndex(0);
         break;
     }
+    const bool showText = toolbar_stack->currentWidget() == text;
+    tabWidget->setTabText(tabWidget->indexOf(tab_properties), showText ? i18n("Text") : i18n("Style"));
+    quickText->setVisible(showText);
+    advancedText->setVisible(showText);
+    advancedText->setEnabled(toolbar_stack->isEnabled());
+    quickText->setEnabled(!anim_start->isChecked() && !anim_end->isChecked() && m_scene->selectedItems().size() < 2);
 }
 
 void TitleWidget::enableToolbars(GraphicsSceneRectMove::TITLETOOL toolType)
@@ -1874,12 +1948,69 @@ void TitleWidget::slotChangeBackground()
     m_frameBackground->setBrush(QBrush(color));
 }
 
+void TitleWidget::setTextTarget(MyTextItem *item)
+{
+    if (m_textTarget == item && (item || quickText->document()->isEmpty())) {
+        return;
+    }
+    disconnect(m_textConnection);
+    m_textTarget = item;
+    if (item) {
+        m_textConnection = connect(item->document(), &QTextDocument::contentsChanged, this, &TitleWidget::slotChanged);
+    }
+    const QSignalBlocker blocker(quickText);
+    const QString content = item ? item->toPlainText() : QString();
+    if (quickText->toPlainText() != content) {
+        quickText->setPlainText(content);
+    }
+}
+
+void TitleWidget::editTitleText()
+{
+    const QString content = quickText->toPlainText();
+    if (!m_textTarget) {
+        if (content.isEmpty() || !m_scene->selectedItems().isEmpty()) {
+            return;
+        }
+        // Typing in a blank title creates a normal movable canvas item.
+        // Centre alignment keeps its anchor stable as the line grows.
+        auto *item = new MyTextItem(content);
+        m_scene->addItem(item);
+        item->setFlag(QGraphicsItem::ItemIsMovable);
+        item->setFlag(QGraphicsItem::ItemIsSelectable);
+        item->setAlignment(Qt::AlignHCenter);
+        slotNewText(item);
+        item->setPos(QPointF(m_frameWidth / 2., m_frameHeight / 2.) - item->boundingRect().center());
+        updateCoordinates(item);
+        slotSelectTool();
+        quickText->setFocus();
+        return;
+    }
+    if (m_textTarget->toPlainText() == content) {
+        return;
+    }
+    const double centerY = m_textTarget->sceneBoundingRect().center().y();
+    QTextCursor cursor(m_textTarget->document());
+    cursor.select(QTextCursor::Document);
+    cursor.insertText(content);
+    m_textTarget->setTextCursor(cursor);
+    if (std::abs(centerY - m_frameHeight * .5) < .5 && !origin_y_top->isChecked()) {
+        m_textTarget->moveBy(0, centerY - m_textTarget->sceneBoundingRect().center().y());
+    }
+    updateCoordinates(m_textTarget);
+}
+
 void TitleWidget::slotChanged()
 {
-    QList<QGraphicsItem *> l = graphicsView->scene()->selectedItems();
-    if (l.size() >= 1 && l.at(0)->type() == TEXTITEM) {
-        textChanged(static_cast<MyTextItem *>(l.at(0)));
+    if (!m_textTarget) {
+        return;
     }
+    const QString content = m_textTarget->toPlainText();
+    if (quickText->toPlainText() != content) {
+        const QSignalBlocker blocker(quickText);
+        quickText->setPlainText(content);
+    }
+    textChanged(m_textTarget);
 }
 
 void TitleWidget::textChanged(MyTextItem *i)
@@ -2474,7 +2605,7 @@ void TitleWidget::setXml(const QString &path, const QDomDocument &doc, const QSt
     endViewportY->setValue(m_endViewport->data(1).toInt());
     endViewportSize->setValue(m_endViewport->data(2).toInt());*/
 
-    m_createTitleAction->setText(i18n("Update Title"));
+    m_createTitleAction->setText(i18nc("@action:button", "Update Title  (Ctrl+Enter)"));
 
     auto *addMenu = new QMenu(this);
     addMenu->addAction(i18n("Add as new Title"));
@@ -2483,6 +2614,22 @@ void TitleWidget::setXml(const QString &path, const QDomDocument &doc, const QSt
 
     QTimer::singleShot(200, this, &TitleWidget::slotAdjustZoom);
     slotSelectTool();
+    MyTextItem *onlyText = nullptr;
+    for (auto *item : std::as_const(items)) {
+        if (item->type() == TEXTITEM && item->flags().testFlag(QGraphicsItem::ItemIsSelectable)) {
+            if (onlyText) {
+                onlyText = nullptr;
+                break;
+            }
+            onlyText = static_cast<MyTextItem *>(item);
+        }
+    }
+    if (onlyText) {
+        setCurrentItem(onlyText);
+        tabWidget->setCurrentWidget(tab_properties);
+        quickText->setFocus();
+        quickText->selectAll();
+    }
     selectionChanged();
 }
 
@@ -2574,7 +2721,9 @@ void TitleWidget::readChoices()
     KConfigGroup titleConfig(config, "TitleWidget");
     // read the entries
     const QByteArray geometry = titleConfig.readEntry("dialog_geometry", QByteArray());
-    restoreGeometry(QByteArray::fromBase64(geometry));
+    if (!restoreGeometry(QByteArray::fromBase64(geometry))) {
+        resize(QSize(1320, 780).boundedTo(screen()->availableGeometry().size() - QSize(40, 70)));
+    }
     const QList<int> sizes = titleConfig.readEntry("splitter", QList<int>());
     if (!sizes.isEmpty()) {
         splitter->setSizes(sizes);
@@ -3028,6 +3177,9 @@ QString TitleWidget::getTooltipWithShortcut(const QString &tipText, QAction *but
 
 void TitleWidget::prepareTools(QGraphicsItem *referenceItem)
 {
+    setTextTarget(referenceItem && referenceItem->type() == TEXTITEM && m_scene->selectedItems().size() == 1
+                      ? static_cast<MyTextItem *>(referenceItem)
+                      : nullptr);
     // Let some GUI elements block signals. We may want to change their values without any sideeffects.
     // Additionally, store the previous blocking state to avoid side effects when this function is called from within another one.
     // Note: Disabling an element also blocks signals. So disabled elements don't need to be set to blocking too.
@@ -3236,6 +3388,7 @@ void TitleWidget::prepareTools(QGraphicsItem *referenceItem)
                     }
                     tw_sb_sigma->setValue(sInfo.at(3).toInt());
                     tw_sb_seed->setValue(sInfo.at(4).toInt());
+                    syncReveal();
                 }
 
                 letter_spacing->blockSignals(true);
@@ -3532,8 +3685,22 @@ void TitleWidget::slotUpdateShadow()
     }
 }
 
+void TitleWidget::syncReveal()
+{
+    const int mode = !typewriterBox->isChecked() ? 0 : tw_rd_char->isChecked() ? 1 : tw_rd_word->isChecked() ? 2 : tw_rd_line->isChecked() ? 3 : -1;
+    const QSignalBlocker blockMode(quickReveal);
+    quickReveal->setCurrentIndex(mode);
+    revealInterval->setVisible(mode > 0);
+    if (mode > 0) {
+        const QSignalBlocker block(revealInterval);
+        revealInterval->setValue(tw_sb_step->value() / m_fps);
+        revealInterval->setSuffix(mode == 1 ? i18n(" s/letter") : mode == 2 ? i18n(" s/word") : i18n(" s/line"));
+    }
+}
+
 void TitleWidget::slotUpdateTW()
 {
+    syncReveal();
     QList<QGraphicsItem *> l = graphicsView->scene()->selectedItems();
     for (int i = 0; i < graphicsView->scene()->selectedItems().length(); ++i) {
         MyTextItem *item = nullptr;
@@ -3554,25 +3721,6 @@ void TitleWidget::slotUpdateTW()
 
         item->updateTW(typewriterBox->isChecked(), tw_sb_step->value(), mode, tw_sb_sigma->value(), tw_sb_seed->value());
     }
-}
-
-const QString TitleWidget::titleSuggest()
-{
-    // Find top item to extract title proposal
-    QList<QGraphicsItem *> list = graphicsView->scene()->items();
-    int y = m_frameHeight;
-    QString title;
-    for (QGraphicsItem *qgItem : std::as_const(list)) {
-        if (qgItem->pos().y() < y && qgItem->type() == TEXTITEM) {
-            auto *i = static_cast<MyTextItem *>(qgItem);
-            QString currentTitle = i->toPlainText().simplified();
-            if (currentTitle.length() > 2) {
-                title = currentTitle.length() > 12 ? currentTitle.left(12) + QStringLiteral("...") : currentTitle;
-                y = int(qgItem->pos().y());
-            }
-        }
-    }
-    return title;
 }
 
 void TitleWidget::showGuides(int state)

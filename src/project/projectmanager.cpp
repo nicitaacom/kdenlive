@@ -2428,7 +2428,7 @@ void ProjectManager::slotCreateSequenceFromSelection()
         return;
     }
     const QUuid sourceSequence = pCore->window()->getCurrentTimeline()->getUuid();
-    std::pair<int, int> vPosition = pCore->window()->getCurrentTimeline()->controller()->selectionPosition(&aTracks, &vTracks);
+    const auto vPosition = pCore->window()->getCurrentTimeline()->controller()->selectionPosition(&aTracks, &vTracks);
     pCore->window()->getCurrentTimeline()->model()->requestItemDeletion(copiedData.first, undo, redo, true);
     const QString newSequenceId = pCore->bin()->buildSequenceClipWithUndo(undo, redo, aTracks, vTracks);
     if (newSequenceId.isEmpty()) {
@@ -2439,7 +2439,7 @@ void ProjectManager::slotCreateSequenceFromSelection()
     }
     const QUuid destSequence = pCore->window()->getCurrentTimeline()->getUuid();
     int trackId = pCore->window()->getCurrentTimeline()->controller()->activeTrack();
-    Fun local_redo1 = [destSequence, copiedData]() {
+    Fun local_redo1 = [destSequence]() {
         pCore->window()->raiseTimeline(destSequence);
         return true;
     };
@@ -2480,7 +2480,7 @@ void ProjectManager::slotCopyAndCreateSequenceFromSelection()
         return;
     }
     const QUuid sourceSequence = pCore->window()->getCurrentTimeline()->getUuid();
-    std::pair<int, int> vPosition = pCore->window()->getCurrentTimeline()->controller()->selectionPosition(&aTracks, &vTracks);
+    pCore->window()->getCurrentTimeline()->controller()->selectionPosition(&aTracks, &vTracks);
     const QString newSequenceId = pCore->bin()->buildSequenceClipWithUndo(undo, redo, aTracks, vTracks);
     if (newSequenceId.isEmpty()) {
         // Action canceled
@@ -2490,7 +2490,7 @@ void ProjectManager::slotCopyAndCreateSequenceFromSelection()
     }
     const QUuid destSequence = pCore->window()->getCurrentTimeline()->getUuid();
     int trackId = pCore->window()->getCurrentTimeline()->controller()->activeTrack();
-    Fun local_redo1 = [destSequence, copiedData]() {
+    Fun local_redo1 = [destSequence]() {
         pCore->window()->raiseTimeline(destSequence);
         return true;
     };

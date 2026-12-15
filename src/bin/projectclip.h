@@ -20,7 +20,9 @@ SPDX-License-Identifier: GPL-3.0-only OR LicenseRef-KDE-Accepted-GPL
 #include <QTemporaryFile>
 #include <QTimer>
 #include <QUuid>
+#include <functional>
 #include <memory>
+#include <optional>
 
 class ClipPropertiesController;
 class ProjectFolder;
@@ -182,6 +184,14 @@ public:
     /** @brief Returns this clip's producer. */
     std::unique_ptr<Mlt::Producer> getThumbProducer(const QUuid &uuid = QUuid()) override;
 
+    struct Thumbnail {
+        QImage image;
+        QString sourceHash;
+        bool cached;
+    };
+    /** Fetch a thumbnail on a worker, sharing the cache between the bin, timeline and markers. */
+    std::optional<Thumbnail> loadThumbnail(int position, const QUuid &sequence = {}, const std::function<bool()> &cancelled = {});
+
     /** @brief Recursively disable/enable bin effects. */
     void setBinEffectsEnabled(bool enabled) override;
 
@@ -311,6 +321,8 @@ public:
     void resetSequenceThumbnails();
     /** @brief Returns the clip name (usually file name) */
     QString clipName();
+    /** @brief Titles show their current text on the timeline, even if the bin name is different. */
+    QString timelineName();
     virtual bool audioSynced() const;
     virtual void markAudioDirty();
     /** @brief Save an xml playlist of current clip with in/out points as zone.x()/y() */
@@ -432,7 +444,10 @@ private Q_SLOTS:
 
 private:
     QMutex m_producerMutex;
+    QMutex m_stillThumbnailMutex;
     QByteArray m_thumbXml;
+    QString m_titleLabel;
+    void updateTitleLabel();
     const QString geometryWithOffset(const QString &data, int offset);
     QVector<MaskInfo> m_masks;
     /** @brief If true, all timeline occurrences of this clip will be replaced from a fresh producer on reload. */

@@ -254,7 +254,7 @@ public:
      * @return the ids of the inserted clips
      */
     Q_INVOKABLE QList<int> insertClips(int tid, int position, const QStringList &binIds, bool logUndo, bool refreshView);
-    Q_INVOKABLE int copyItem();
+    Q_INVOKABLE int copyItem(bool independentTitles = true);
     void cutItem();
     std::pair<int, QString> getCopyItemData();
     Q_INVOKABLE bool pasteItem(int position = -1, int tid = -1);

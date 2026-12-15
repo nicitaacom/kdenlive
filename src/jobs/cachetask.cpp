@@ -80,6 +80,7 @@ void CacheTask::generateThumbnail(std::shared_ptr<ProjectClip> binClip)
         int imageWidth = pCore->thumbProfile().width();
         int fullWidth = qRound(imageHeight * pCore->getCurrentDar());
         const QString clipId = QString::number(m_owner.itemId);
+        const auto sourceHash = binClip->hashForThumbs();
         for (int i : m_frames) {
             int val = qMax(1, 100 * count / size);
             count++;
@@ -96,16 +97,22 @@ void CacheTask::generateThumbnail(std::shared_ptr<ProjectClip> binClip)
                 // Thumb producer not available
                 break;
             }
-            thumbProd->seek(i);
-            QScopedPointer<Mlt::Frame> frame(thumbProd->get_frame());
-            if (frame != nullptr && frame->is_valid()) {
-                frame->set("consumer.deinterlacer", "onefield");
-                frame->set("consumer.top_field_first", -1);
-                frame->set("consumer.rescale", "nearest");
-                const QImage result = KThumb::getFrame(frame.get(), imageWidth, imageHeight, fullWidth);
-                if (!result.isNull() && !m_isCanceled) {
-                    ThumbnailCache::get()->storeThumbnail(clipId, i, result, true);
+            QImage result;
+            if (KThumb::mayRenderTitle(binClip->clipType())) {
+                result = KThumb::renderThumbnail(std::move(thumbProd), binClip->clipType(), i);
+            } else {
+                // Keep the video decoder warm between frames in this batch.
+                thumbProd->seek(i);
+                QScopedPointer<Mlt::Frame> frame(thumbProd->get_frame());
+                if (frame && frame->is_valid()) {
+                    frame->set("consumer.deinterlacer", "onefield");
+                    frame->set("consumer.top_field_first", -1);
+                    frame->set("consumer.rescale", "nearest");
+                    result = KThumb::getFrame(frame.get(), imageWidth, imageHeight, fullWidth);
                 }
+            }
+            if (!result.isNull() && !m_isCanceled) {
+                ThumbnailCache::get()->storeThumbnail(clipId, i, result, true, sourceHash);
             }
             if (m_progress != val) {
                 m_progress = val;

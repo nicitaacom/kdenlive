@@ -8,17 +8,16 @@ SPDX-License-Identifier: GPL-3.0-only OR LicenseRef-KDE-Accepted-GPL
 #include "cliploadtask.h"
 #include "audio/audioInfo.h"
 #include "bin/bin.h"
+#include "bin/clipcreator.hpp"
 #include "bin/projectclip.h"
 #include "bin/projectitemmodel.h"
 #include "core.h"
 #include "doc/kdenlivedoc.h"
-#include "doc/kthumb.h"
 #include "kdenlivesettings.h"
 #include "mltcontroller/clipcontroller.h"
 #include "monitor/monitor.h"
 #include "project/dialogs/slideshowclip.h"
 #include "project/transcodeseek.h"
-#include "utils/thumbnailcache.hpp"
 
 #include <mlt++/MltFilter.h>
 #include <mlt++/MltProducer.h>
@@ -219,80 +218,38 @@ void ClipLoadTask::processSlideShow(std::shared_ptr<Mlt::Producer> producer)
 
 void ClipLoadTask::generateThumbnail(std::shared_ptr<ProjectClip> binClip, std::shared_ptr<Mlt::Producer> producer)
 {
-    // Fetch thumbnail
-    if (m_isCanceled.loadAcquire() || pCore->taskManager.isBlocked()) {
+    if (!producer || m_isCanceled.loadAcquire() || pCore->taskManager.isBlocked() || producer->get_int("video_index") < 0) {
         return;
     }
-    int frameNumber = m_in;
-    if (frameNumber < 0) {
-        frameNumber = binClip->getThumbFrame();
+    const int frameNumber = m_in < 0 ? binClip->getThumbFrame() : m_in;
+    auto thumb = binClip->loadThumbnail(frameNumber, m_sequenceUuid, [this] { return m_isCanceled.loadAcquire() || pCore->taskManager.isBlocked(); });
+    if (!thumb) {
+        return;
     }
-    if (producer->get_int("video_index") > -1) {
-        QImage thumb = ThumbnailCache::get()->getThumbnail(binClip->hashForThumbs(), QString::number(m_owner.itemId), frameNumber);
-        if (!thumb.isNull()) {
-            // Thumbnail found in cache
-            qDebug() << "=== FOUND THUMB IN CACHE";
-            QMetaObject::invokeMethod(binClip.get(), "setThumbnail", Qt::QueuedConnection, Q_ARG(QImage, thumb), Q_ARG(int, m_in), Q_ARG(int, m_out),
-                                      Q_ARG(bool, true));
-        } else {
-            if (m_isCanceled.loadAcquire() || pCore->taskManager.isBlocked()) {
+    if (thumb->image.isNull()) {
+        const int height = pCore->thumbProfile().height();
+        thumb->image = QImage(qRound(height * pCore->getCurrentDar()), height, QImage::Format_ARGB32_Premultiplied);
+        thumb->image.fill(Qt::red);
+        QPainter painter(&thumb->image);
+        painter.setPen(Qt::white);
+        painter.drawText(thumb->image.rect(), Qt::AlignCenter, i18n("Invalid"));
+    }
+    m_progress = 100;
+    // A user can finish another title edit between queuing this update and
+    // delivering it to the bin. An older frame must never replace that edit.
+    QMetaObject::invokeMethod(
+        binClip.get(),
+        [clip = binClip.get(), thumb = std::move(*thumb), in = m_in, out = m_out, sequence = m_sequenceUuid] {
+            if (clip->hashForThumbs() != thumb.sourceHash) {
                 return;
             }
-            std::unique_ptr<Mlt::Producer> thumbProd = binClip->getThumbProducer(m_sequenceUuid);
-            if (thumbProd && thumbProd->is_valid()) {
-                if (binClip->clipType() != ClipType::Timeline && binClip->clipType() != ClipType::Playlist) {
-                    Mlt::Profile *prodProfile = &pCore->thumbProfile();
-                    Mlt::Filter scaler(*prodProfile, "swscale");
-                    Mlt::Filter padder(*prodProfile, "resize");
-                    Mlt::Filter converter(*prodProfile, "avcolor_space");
-                    thumbProd->attach(scaler);
-                    thumbProd->attach(padder);
-                    thumbProd->attach(converter);
-                }
-                if (frameNumber > 0) {
-                    thumbProd->seek(frameNumber);
-                }
-                std::unique_ptr<Mlt::Frame> frame(thumbProd->get_frame());
-                if ((frame != nullptr) && frame->is_valid()) {
-                    frame->set("consumer.deinterlacer", "onefield");
-                    frame->set("consumer.top_field_first", -1);
-                    frame->set("consumer.rescale", "nearest");
-                    int imageHeight(pCore->thumbProfile().height());
-                    int imageWidth(pCore->thumbProfile().width());
-                    int fullWidth(qRound(imageHeight * pCore->getCurrentDar()));
-                    if (m_isCanceled.loadAcquire() || pCore->taskManager.isBlocked()) {
-                        return;
-                    }
-                    QImage result = KThumb::getFrame(frame.get(), imageWidth, imageHeight, fullWidth);
-                    if (result.isNull() && !m_isCanceled.loadAcquire()) {
-                        qDebug() << "+++++\nINVALID RESULT IMAGE\n++++++++++++++";
-                        result = QImage(fullWidth, imageHeight, QImage::Format_ARGB32_Premultiplied);
-                        result.fill(Qt::red);
-                        QPainter p(&result);
-                        p.setPen(Qt::white);
-                        p.drawText(0, 0, fullWidth, imageHeight, Qt::AlignCenter, i18n("Invalid"));
-                        QMetaObject::invokeMethod(binClip.get(), "setThumbnail", Qt::QueuedConnection, Q_ARG(QImage, result), Q_ARG(int, m_in),
-                                                  Q_ARG(int, m_out), Q_ARG(bool, false));
-                    } else if (binClip.get() && !m_isCanceled.loadAcquire()) {
-                        // We don't follow m_isCanceled there,
-                        qDebug() << "=== GOT THUMB FOR: " << m_owner.itemId << "; TYPE: " << int(m_owner.type) << ", " << m_in << "x" << m_out
-                                 << ", UUID: " << m_sequenceUuid << "\nXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXX";
-                        ThumbnailCache::get()->storeThumbnail(QString::number(m_owner.itemId), frameNumber, result, false);
-                        m_progress = 100;
-                        if (m_sequenceUuid.isNull()) {
-                            QMetaObject::invokeMethod(binClip.get(), "setThumbnail", Qt::QueuedConnection, Q_ARG(QImage, result), Q_ARG(int, m_in),
-                                                      Q_ARG(int, m_out), Q_ARG(bool, false));
-                        } else {
-                            QMetaObject::invokeMethod(binClip.get(), "setSequenceThumbnail", Qt::QueuedConnection, Q_ARG(QImage, result),
-                                                      Q_ARG(QUuid, m_sequenceUuid), Q_ARG(bool, false));
-                        }
-                    }
-                }
+            if (sequence.isNull()) {
+                clip->setThumbnail(thumb.image, in, out, thumb.cached);
             } else {
-                qDebug() << "YYYYYYYYYYYYY\n\nGOT INVALID THUMB PRODUCER FOR CLIP\n\nYYYYYYYYYYYY";
+                clip->setSequenceThumbnail(thumb.image, sequence, thumb.cached);
             }
-        }
-    }
+        },
+        Qt::QueuedConnection);
 }
 
 void ClipLoadTask::run()
@@ -459,8 +416,7 @@ void ClipLoadTask::run()
     }
     case ClipType::SlideShow:
     case ClipType::Image: {
-        resource.prepend(QStringLiteral("qimage:"));
-        producer = std::make_shared<Mlt::Producer>(pCore->getProjectProfile(), nullptr, resource.toUtf8().constData());
+        producer = ClipCreator::createImageProducer(pCore->getProjectProfile(), resource);
         break;
     }
     default:

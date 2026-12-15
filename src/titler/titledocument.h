@@ -30,6 +30,8 @@ class TitleDocument
 
 public:
     TitleDocument();
+    /** @brief The topmost non-empty text item, independent of the bin item's name. */
+    static QString titleLabel(const QDomDocument &document, const QString &templateText = {});
     enum TitleProperties { OutlineWidth = 101, OutlineColor, LineSpacing, Gradient, RotateFactor, ZoomFactor };
     void setScene(QGraphicsScene *scene, int width, int height);
     bool saveDocument(const QUrl &url, QGraphicsRectItem *startv, QGraphicsRectItem *endv, int duration, bool embed_images = false);

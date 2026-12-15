@@ -36,6 +36,7 @@
 #include <QGraphicsTextItem>
 #include <QSaveFile>
 #include <QSvgRenderer>
+#include <QTextBoundaryFinder>
 #include <QTextCursor>
 #include <QTextDocument>
 
@@ -43,6 +44,7 @@
 #include <QGraphicsDropShadowEffect>
 #include <QGraphicsEffect>
 #include <QPainter>
+#include <limits>
 
 QByteArray fileToByteArray(const QString &filename)
 {
@@ -62,6 +64,44 @@ TitleDocument::TitleDocument()
     m_width = 0;
     m_height = 0;
     m_missingElements = 0;
+}
+
+QString TitleDocument::titleLabel(const QDomDocument &document, const QString &templateText)
+{
+    // Use the same serialized text when creating, updating and reopening a
+    // title. A saved clip name can predate an edit or be a custom bin name.
+    QString text;
+    double top = std::numeric_limits<double>::max();
+    const auto root = document.documentElement();
+    for (auto item = root.firstChildElement(QStringLiteral("item")); !item.isNull(); item = item.nextSiblingElement(QStringLiteral("item"))) {
+        if (item.attribute(QStringLiteral("type")) != QLatin1String("QGraphicsTextItem")) {
+            continue;
+        }
+        const auto y = item.firstChildElement(QStringLiteral("position")).attribute(QStringLiteral("y")).toDouble();
+        if (y >= top) {
+            continue;
+        }
+        QString candidate = item.firstChildElement(QStringLiteral("content")).text().simplified();
+        if (!templateText.isEmpty()) {
+            candidate.replace(QLatin1String("%s"), templateText.simplified());
+        }
+        if (!candidate.isEmpty()) {
+            text = candidate;
+            top = y;
+        }
+    }
+    if (text.isEmpty()) {
+        text = templateText.simplified();
+    }
+    if (text.size() > 80) {
+        QTextBoundaryFinder boundary(QTextBoundaryFinder::Grapheme, text);
+        boundary.setPosition(80);
+        const auto end = boundary.isAtBoundary() ? 80 : boundary.toNextBoundary();
+        if (end > 0 && end < text.size()) {
+            text = text.left(end) + QChar(0x2026);
+        }
+    }
+    return text;
 }
 
 void TitleDocument::setScene(QGraphicsScene *_scene, int width, int height)
@@ -145,7 +185,9 @@ QDomDocument TitleDocument::xml(const QList<QGraphicsItem *> &items, int width, 
         if (!xmlDocument.hasChildNodes()) continue;
 
         if (item->zValue() > -1000) {
-            main.appendChild(xmlDocument);
+            // A nested document serializes like an item but is invisible to
+            // firstChildElement() until the title is saved and parsed again.
+            main.appendChild(doc.importNode(xmlDocument.documentElement(), true));
         }
     }
     if ((startv != nullptr) && (endv != nullptr)) {

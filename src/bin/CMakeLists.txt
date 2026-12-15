@@ -25,5 +25,6 @@ set(kdenlive_SRCS
   bin/sequenceclip.cpp
   bin/playlistclip.cpp
   bin/tagwidget.cpp
+  bin/titleclipboard.cpp
   PARENT_SCOPE
 )

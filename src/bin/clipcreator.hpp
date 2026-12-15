@@ -14,11 +14,15 @@
 class ProjectItemModel;
 namespace Mlt {
 class Producer;
+class Profile;
 }
 
 /** @brief This namespace provides convenience functions to create clips based on various parameters
  */
 namespace ClipCreator {
+/** Load a still through MLT's image sizing and pixel format converters. */
+std::shared_ptr<Mlt::Producer> createImageProducer(Mlt::Profile &profile, const QString &path);
+
 /** @brief Create and inserts a color clip
    @param color : a string of the form "0xff0000ff" (solid red in RGBA)
    @param duration : duration expressed in number of frames

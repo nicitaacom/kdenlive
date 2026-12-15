@@ -6,8 +6,21 @@
 */
 #include "test_utils.hpp"
 // test specific headers
+#include "bin/titleclipboard.h"
 #include "doc/kdenlivedoc.h"
+#include "kdenlivesettings.h"
+#include "timeline2/model/imageclipboard.hpp"
 #include "timeline2/model/timelinefunctions.hpp"
+#include "titler/graphicsscenerectmove.h"
+#include "titler/titledocument.h"
+#include "utils/thumbnailcache.hpp"
+#include <QBuffer>
+#include <QMimeData>
+#include <QScopeGuard>
+#include <QTemporaryDir>
+#include <future>
+#include <limits>
+#include <mlt++/Mlt.h>
 
 using namespace fakeit;
 
@@ -978,6 +991,7 @@ TEST_CASE("Copy/paste", "[CP]")
     KdenliveTests::updateTimeline(false, QString(), QString(), documentDate, 0);
     auto timeline = document.getTimeline(document.uuid());
     pCore->projectManager()->testSetActiveTimeline(timeline);
+    const auto closeDocument = qScopeGuard([] { pCore->projectManager()->closeCurrentDocument(false, false); });
 
     QString binId = KdenliveTests::createProducerWithSound(pCore->getProjectProfile(), binModel);
     QString binId2 = KdenliveTests::createProducer(pCore->getProjectProfile(), "red", binModel);
@@ -992,6 +1006,465 @@ TEST_CASE("Copy/paste", "[CP]")
     audioInfo.insert(1, QStringLiteral("stream1"));
     KdenliveTests::setAudioTargets(timeline, audioInfo);
     KdenliveTests::setVideoTargets(timeline, tid1);
+
+    const auto useImageFolder = [](const QTemporaryDir &storage) {
+        REQUIRE(storage.isValid());
+        const auto location = KdenliveSettings::videotodefaultfolder();
+        const auto folder = KdenliveSettings::videofolder();
+        const auto duration = KdenliveSettings::image_duration();
+        KdenliveSettings::setVideotodefaultfolder(KdenliveDoc::SaveToCustomFolder);
+        KdenliveSettings::setVideofolder(storage.path());
+        KdenliveSettings::setImage_duration(QStringLiteral("00:00:02:00"));
+        return qScopeGuard([location, folder, duration] {
+            pCore->taskManager.slotCancelJobs();
+            KdenliveSettings::setVideotodefaultfolder(location);
+            KdenliveSettings::setVideofolder(folder);
+            KdenliveSettings::setImage_duration(duration);
+        });
+    };
+
+    SECTION("A pasted RGB image composites over footage before saving or reloading")
+    {
+        QTemporaryDir storage;
+        const auto restore = useImageFolder(storage);
+        int background = -1;
+        REQUIRE(timeline->requestClipInsertion(binId2, tid1, 0, background));
+        // A wide, odd-sized RGB PNG requires both scaling and pixel conversion.
+        QImage flag(301, 151, QImage::Format_RGB888);
+        flag.fill(QColor(10, 40, 211));
+        QBuffer png;
+        REQUIRE(png.open(QIODevice::WriteOnly));
+        REQUIRE(flag.save(&png, "PNG"));
+        QMimeData browser;
+        browser.setData(QStringLiteral("image/png"), png.data());
+        REQUIRE(ImageClipboard::paste(timeline, browser, tid1, 4) == tid1b);
+        const int overlay = timeline->getClipByPosition(tid1b, 4);
+        REQUIRE(timeline->isClip(overlay));
+        const auto size = pCore->getCurrentFrameSize();
+        const auto colorAt = [size](Mlt::Producer &producer, int position) {
+            producer.seek(position);
+            std::unique_ptr<Mlt::Frame> frame(producer.get_frame());
+            REQUIRE(frame);
+            int width = size.width();
+            int height = size.height();
+            mlt_image_format format = mlt_image_rgba;
+            const auto *pixels = frame->get_image(format, width, height);
+            REQUIRE(pixels);
+            REQUIRE(format == mlt_image_rgba);
+            REQUIRE(QSize(width, height) == size);
+            return QImage(pixels, width, height, QImage::Format_RGBA8888).pixelColor(width / 2, height / 2);
+        };
+        // Check the cut before compositing. A raw qimage producer can return
+        // three-byte pixels to an RGBA consumer, corrupting the entire frame.
+        const auto cut = colorAt(*timeline->getClipProducer(overlay), 0);
+        CHECK(cut == flag.pixelColor(0, 0));
+        const auto checkComposition = [&] {
+            const auto composited = colorAt(*timeline->tractor(), 9);
+            CHECK(composited.blue() > 200);
+            CHECK(composited.red() < 20);
+            CHECK(composited.alpha() == 255);
+        };
+        checkComposition();
+        undoStack->undo();
+        const auto uncovered = colorAt(*timeline->tractor(), 9);
+        CHECK(uncovered.red() > 240);
+        undoStack->redo();
+        checkComposition();
+        CHECK(timeline->getClipByPosition(tid1, 4) == background);
+
+        // The fix for opaque PNGs must preserve intentional translucency.
+        undoStack->undo();
+        QImage translucent(flag.size(), QImage::Format_ARGB32);
+        translucent.fill(QColor(0, 0, 255, 128));
+        browser.clear();
+        browser.setImageData(translucent);
+        REQUIRE(ImageClipboard::paste(timeline, browser, tid1, 4) == tid1b);
+        const auto blended = colorAt(*timeline->tractor(), 9);
+        CHECK(std::abs(blended.red() - 127) < 5);
+        CHECK(blended.green() < 5);
+        CHECK(std::abs(blended.blue() - 128) < 5);
+        CHECK(blended.alpha() == 255);
+        CHECK(timeline->checkConsistency());
+    }
+
+    SECTION("A browser image becomes a persistent still in a single undo step")
+    {
+        QTemporaryDir storage;
+        const auto restore = useImageFolder(storage);
+        QImage image(120, 80, QImage::Format_ARGB32);
+        image.fill(QColor(241, 97, 40, 129));
+        image.setPixelColor(2, 3, Qt::transparent);
+        QBuffer png;
+        REQUIRE(png.open(QIODevice::WriteOnly));
+        REQUIRE(image.save(&png, "PNG"));
+        QMimeData browser;
+        browser.setText(QStringLiteral("https://example.invalid/picture"));
+        browser.setHtml(QStringLiteral("<a href='https://example.invalid/'><img src='picture.png'></a>"));
+        CHECK_FALSE(ImageClipboard::canPaste(browser));
+        browser.setData(QStringLiteral("image/png"), png.data());
+        REQUIRE(ImageClipboard::canPaste(browser));
+        const auto before = undoStack->index();
+        REQUIRE(ImageClipboard::paste(timeline, browser, tid1, 21) == tid1);
+        const int first = timeline->getClipByPosition(tid1, 21);
+        REQUIRE(timeline->isClip(first));
+        CHECK(timeline->getClipPosition(first) == 21);
+        CHECK(timeline->getClipPlaytime(first) == 50);
+        CHECK(timeline->getCurrentSelection() == std::unordered_set<int>{first});
+        CHECK(undoStack->index() == before + 1);
+        const auto id = timeline->getClipBinId(first);
+        const auto clip = binModel->getClipByBinID(id);
+        REQUIRE(clip);
+        REQUIRE(clip->clipType() == ClipType::Image);
+        const auto path = clip->clipUrl();
+        REQUIRE(path.startsWith(storage.path() + QStringLiteral("/pasted-images/")));
+        QFile saved(path);
+        REQUIRE(saved.open(QIODevice::ReadOnly));
+        CHECK(saved.readAll() == png.data());
+        saved.close();
+        CHECK(QImage(path).convertToFormat(image.format()) == image);
+        browser.clear();
+        undoStack->undo();
+        CHECK_FALSE(binModel->hasClip(id));
+        CHECK(timeline->getClipByPosition(tid1, 21) == -1);
+        undoStack->redo();
+        CHECK(binModel->hasClip(id));
+        CHECK(timeline->getClipByPosition(tid1, 21) == first);
+        CHECK(QImage(path).convertToFormat(image.format()) == image);
+        CHECK(timeline->checkConsistency());
+
+        // A native Qt image should take the same path. A partial overlap
+        // later in the range must also leave the original clip intact.
+        QMimeData native;
+        native.setImageData(image);
+        REQUIRE(ImageClipboard::canPaste(native));
+        REQUIRE(ImageClipboard::paste(timeline, native, tid1, 10) == tid1b);
+        const int second = timeline->getClipByPosition(tid1b, 10);
+        REQUIRE(timeline->isClip(second));
+        CHECK(timeline->getClipBinId(second) == id);
+        CHECK(timeline->getClipByPosition(tid1, 21) == first);
+        CHECK(timeline->getClipPlaytime(first) == 50);
+        CHECK(timeline->getCurrentSelection() == std::unordered_set<int>{second});
+        const int tracks = timeline->getTracksCount();
+        const auto createdTrack = ImageClipboard::paste(timeline, native, tid1, 30);
+        REQUIRE(timeline->getTracksCount() == tracks + 1);
+        const int top = timeline->getTrackIndexFromPosition(tracks);
+        REQUIRE(createdTrack == top);
+        const int third = timeline->getClipByPosition(top, 30);
+        REQUIRE(timeline->isClip(third));
+        CHECK(timeline->getClipBinId(third) == id);
+        undoStack->undo();
+        CHECK(timeline->getTracksCount() == tracks);
+        CHECK(timeline->getCurrentSelection() == std::unordered_set<int>{second});
+        undoStack->redo();
+        CHECK(timeline->getTracksCount() == tracks + 1);
+        CHECK(timeline->getCurrentSelection() == std::unordered_set<int>{third});
+        CHECK(timeline->checkConsistency());
+        CHECK(binModel->getClipByUrl(QFileInfo(path)) == QStringList{id});
+
+        timeline->lockTrack(tid1, true);
+        KdenliveSettings::setImage_duration(QStringLiteral("00:00:01:00"));
+        REQUIRE(ImageClipboard::paste(timeline, native, tid2, 150) == tid1b);
+        CHECK(timeline->getClipByPosition(tid1, 150) == -1);
+        const int fourth = timeline->getClipByPosition(tid1b, 150);
+        REQUIRE(timeline->isClip(fourth));
+        CHECK(timeline->getClipPlaytime(fourth) == 25);
+        CHECK(timeline->getClipBinId(fourth) == id);
+        CHECK(timeline->checkConsistency());
+        const auto index = undoStack->index();
+        QMimeData invalid;
+        invalid.setData(QStringLiteral("image/png"), QByteArrayLiteral("invalid"));
+        CHECK_FALSE(ImageClipboard::paste(timeline, invalid, tid1, 40).has_value());
+        // A valid header alone must not leave a broken clip or a file behind.
+        invalid.setData(QStringLiteral("image/png"), png.data().left(png.size() / 2));
+        CHECK_FALSE(ImageClipboard::paste(timeline, invalid, tid1, 40).has_value());
+        CHECK_FALSE(ImageClipboard::paste(timeline, native, tid1, -1).has_value());
+        CHECK_FALSE(ImageClipboard::paste(timeline, native, tid1, std::numeric_limits<int>::max()).has_value());
+        KdenliveSettings::setVideofolder(path); // A file cannot contain the image folder.
+        CHECK_FALSE(ImageClipboard::paste(timeline, native, tid1, 40).has_value());
+        CHECK(undoStack->index() == index);
+        CHECK(timeline->getTracksCount() == tracks + 1);
+        CHECK(timeline->getCurrentSelection() == std::unordered_set<int>{fourth});
+        CHECK(QFileInfo(path).dir().entryList(QDir::Files).size() == 1);
+
+        KdenliveSettings::setVideofolder(storage.path());
+        QBuffer bmp;
+        REQUIRE(bmp.open(QIODevice::WriteOnly));
+        REQUIRE(image.save(&bmp, "BMP"));
+        QMimeData encoded;
+        encoded.setData(QStringLiteral("image/bmp"), bmp.data());
+        REQUIRE(ImageClipboard::canPaste(encoded));
+        REQUIRE(ImageClipboard::paste(timeline, encoded, tid1b, 200) == tid1b);
+        const int fifth = timeline->getClipByPosition(tid1b, 200);
+        REQUIRE(timeline->isClip(fifth));
+        const auto converted = binModel->getClipByBinID(timeline->getClipBinId(fifth));
+        REQUIRE(converted);
+        CHECK(converted->clipUrl().endsWith(QLatin1String(".png")));
+        CHECK(QImage(converted->clipUrl()).size() == image.size());
+
+        timeline->setTrackProperty(tid1b, QStringLiteral("hide"), QStringLiteral("3"));
+        KdenliveSettings::setImage_duration(QStringLiteral("00:00:03:00"));
+        REQUIRE(ImageClipboard::paste(timeline, native, tid1b, 300) == top);
+        const int last = timeline->getClipByPosition(top, 300);
+        REQUIRE(timeline->isClip(last));
+        CHECK(timeline->getClipBinId(last) == id);
+        CHECK(timeline->getClipPlaytime(last) == 75);
+        CHECK(timeline->getClipPlaytime(first) == 50);
+        CHECK(timeline->getClipPlaytime(fourth) == 25);
+        CHECK(timeline->checkConsistency());
+    }
+
+    SECTION("Image paste stays visible above a higher occupied track")
+    {
+        QTemporaryDir storage;
+        const auto restore = useImageFolder(storage);
+        int footage = -1;
+        REQUIRE(timeline->requestClipInsertion(binId2, tid1b, 10, footage));
+        timeline->lockTrack(tid1b, true);
+        const int tracks = timeline->getTracksCount();
+        QImage image(120, 80, QImage::Format_RGB32);
+        image.fill(Qt::blue);
+        QMimeData data;
+        data.setImageData(image);
+        const auto pasted = ImageClipboard::paste(timeline, data, tid1, 12);
+        REQUIRE(pasted.has_value());
+        REQUIRE(timeline->getTracksCount() == tracks + 1);
+        CHECK(*pasted == timeline->getTrackIndexFromPosition(tracks));
+        CHECK(timeline->getClipByPosition(tid1, 12) == -1);
+        CHECK(timeline->getClipByPosition(tid1b, 12) == footage);
+        undoStack->undo();
+        CHECK(timeline->getTracksCount() == tracks);
+        CHECK(timeline->getClipByPosition(tid1b, 12) == footage);
+
+        // Hidden footage must not force another track to be added.
+        timeline->setTrackProperty(tid1b, QStringLiteral("hide"), QStringLiteral("3"));
+        REQUIRE(ImageClipboard::paste(timeline, data, tid1, 12) == tid1);
+        CHECK(timeline->getTracksCount() == tracks);
+        CHECK(timeline->checkConsistency());
+    }
+
+    SECTION("The bin and timeline share a still thumbnail when both request it after paste")
+    {
+        QTemporaryDir storage;
+        const auto restore = useImageFolder(storage);
+        QImage image(1920, 1080, QImage::Format_RGB32);
+        image.fill(QColor(29, 68, 210));
+        QMimeData data;
+        data.setImageData(image);
+        REQUIRE(ImageClipboard::paste(timeline, data, tid1, 0) == tid1);
+        const auto clipId = timeline->getClipByPosition(tid1, 0);
+        REQUIRE(timeline->isClip(clipId));
+        const auto id = timeline->getClipBinId(clipId);
+        const auto clip = binModel->getClipByBinID(id);
+        REQUIRE(clip);
+        pCore->taskManager.slotCancelJobs();
+        ThumbnailCache::get()->invalidateThumbsForClip(id);
+        REQUIRE_FALSE(clip->loadThumbnail(0, {}, [] { return true; }).has_value());
+        std::promise<void> start;
+        const auto ready = start.get_future().share();
+        const auto read = [clip, ready] {
+            ready.wait();
+            return clip->loadThumbnail(0);
+        };
+        auto binRequest = std::async(std::launch::async, read);
+        auto timelineRequest = std::async(std::launch::async, read);
+        start.set_value();
+        const auto bin = binRequest.get();
+        const auto track = timelineRequest.get();
+        REQUIRE(bin);
+        REQUIRE(track);
+        REQUIRE_FALSE(bin->image.isNull());
+        CHECK(bin->image == track->image);
+        CHECK(bin->cached != track->cached);
+        CHECK(bin->image.pixelColor(bin->image.rect().center()).blue() > 200);
+        CHECK(clip->fetchPixmap(0) == track->image);
+    }
+
+    SECTION("An external edit to a pasted PNG is never overwritten by another paste")
+    {
+        QTemporaryDir storage;
+        const auto restore = useImageFolder(storage);
+        QImage image(256, 256, QImage::Format_RGB32);
+        image.fill(Qt::cyan);
+        QMimeData data;
+        data.setImageData(image);
+        REQUIRE(ImageClipboard::paste(timeline, data, tid1, 0) == tid1);
+        auto fileForPosition = [&](int position) {
+            const auto clipId = timeline->getClipByPosition(tid1, position);
+            return binModel->getClipByBinID(timeline->getClipBinId(clipId))->clipUrl();
+        };
+        const auto original = fileForPosition(0);
+        pCore->taskManager.slotCancelJobs();
+        QFile file(original);
+        REQUIRE(file.open(QIODevice::ReadWrite));
+        const auto bytes = file.readAll();
+        auto edited = bytes;
+        edited.back() = 'x'; // Same byte count, different content.
+        REQUIRE(file.seek(0));
+        REQUIRE(file.write(edited) == edited.size());
+        file.close();
+        REQUIRE(ImageClipboard::paste(timeline, data, tid1, 60) == tid1);
+        QFile copy(fileForPosition(60));
+        REQUIRE(copy.fileName() != original);
+        REQUIRE(file.open(QIODevice::ReadOnly));
+        CHECK(file.readAll() == edited);
+        REQUIRE(copy.open(QIODevice::ReadOnly));
+        CHECK(copy.readAll() == bytes);
+        REQUIRE(ImageClipboard::paste(timeline, data, tid1, 120) == tid1);
+        CHECK(fileForPosition(120) == copy.fileName());
+        CHECK(QFileInfo(original).dir().entryList(QDir::Files).size() == 2);
+    }
+
+    SECTION("A saved title can have a bin name older than its contents")
+    {
+        const auto oldName = QStringLiteral("привет");
+        const auto text = QStringLiteral("как ты");
+        const auto xml = QStringLiteral("<kdenlivetitle duration=\"50\" width=\"720\" height=\"576\" out=\"49\">"
+                                        "<item type=\"QGraphicsTextItem\" z-index=\"0\"><position x=\"40\" y=\"60\"/>"
+                                        "<content font=\"DejaVu Sans\" font-pixel-size=\"54\">как ты</content></item>"
+                                        "<background color=\"0,0,0,0\"/></kdenlivetitle>");
+        const auto id = KdenliveTests::createTextProducer(pCore->getProjectProfile(), binModel, xml, oldName, 50);
+        const auto title = binModel->getClipByBinID(id);
+        REQUIRE(title);
+        int first = -1;
+        int second = -1;
+        REQUIRE(timeline->requestClipInsertion(id, tid1, 0, first));
+        REQUIRE(timeline->requestClipInsertion(id, tid1, 50, second));
+        CHECK(title->clipName() == oldName);
+        CHECK(timeline->getClipName(first) == text);
+        const auto index = timeline->makeClipIndexFromID(first);
+        CHECK(timeline->data(index, TimelineModel::NameRole).toString() == text);
+        CHECK(timeline->data(index, Qt::DisplayRole).toString() == text);
+        int notifications = 0;
+        const auto connection = QObject::connect(timeline.get(), &QAbstractItemModel::dataChanged,
+                                                 [&notifications](const QModelIndex &, const QModelIndex &, const QList<int> &roles) {
+            if (roles.contains(TimelineModel::NameRole)) {
+                ++notifications;
+            }
+        });
+        const auto changed = QStringLiteral("и ты?");
+        title->setProperties({{QStringLiteral("xmldata"), QString(xml).replace(text, changed)}});
+        CHECK(notifications == 2);
+        CHECK(timeline->getClipName(first) == changed);
+        CHECK(timeline->getClipName(second) == changed);
+        title->setProperties({{QStringLiteral("xmldata"), xml}});
+        CHECK(timeline->getClipName(first) == text);
+        CHECK(timeline->getClipName(second) == text);
+        QObject::disconnect(connection);
+        QDomDocument multi;
+        REQUIRE(multi.setContent(QStringLiteral("<kdenlivetitle>"
+                                                "<item type=\"QGraphicsTextItem\"><position y=\"80\"/><content>Lower</content></item>"
+                                                "<item type=\"QGraphicsTextItem\"><position y=\"8\"/><content>    </content></item>"
+                                                "<item type=\"QGraphicsTextItem\"><position y=\"20\"/><content>Как\n  ты, %s?</content></item>"
+                                                "</kdenlivetitle>")));
+        CHECK(TitleDocument::titleLabel(multi, QStringLiteral("Анна")) == QStringLiteral("Как ты, Анна?"));
+        CHECK(TitleDocument::titleLabel({}, QString(79, QLatin1Char('x')) + QStringLiteral("🚀abc")).endsWith(QStringLiteral("🚀…")));
+        CHECK(TitleDocument::titleLabel({}).isEmpty());
+        MyTextItem edited(changed);
+        edited.setFlag(QGraphicsItem::ItemIsSelectable);
+        const auto created = TitleDocument::xml({&edited}, 720, 576, nullptr, nullptr);
+        CHECK(TitleDocument::titleLabel(created) == changed);
+        QDomDocument saved;
+        REQUIRE(saved.setContent(created.toString()));
+        CHECK(TitleDocument::titleLabel(saved) == TitleDocument::titleLabel(created));
+        pCore->taskManager.slotCancelJobs();
+    }
+
+    SECTION("Pasted titles are independent bin items in one undo step")
+    {
+        const QString greeting = QStringLiteral("привет");
+        const QString titleXml = QStringLiteral("<kdenlivetitle duration=\"50\" width=\"720\" height=\"576\" out=\"49\">"
+                                                "<item type=\"QGraphicsTextItem\" z-index=\"0\"><position x=\"40\" y=\"60\">"
+                                                "<transform>1,0,0,0,1,0,0,0,1</transform></position>"
+                                                "<content font=\"DejaVu Sans\" font-pixel-size=\"54\">привет</content></item>"
+                                                "<background color=\"0,0,0,0\"/></kdenlivetitle>");
+        const QString sourceId = KdenliveTests::createTextProducer(pCore->getProjectProfile(), binModel, titleXml, greeting, 50);
+        int source = -1;
+        REQUIRE(timeline->requestClipInsertion(sourceId, tid1, 0, source));
+        const QString copy = TimelineFunctions::copyClips(timeline, {source});
+        const QString move = TimelineFunctions::copyClips(timeline, {source}, source, false);
+        const int before = undoStack->index();
+        REQUIRE(TimelineFunctions::pasteClips(timeline, copy, tid1, 50, QString(), true));
+        const int first = timeline->getClipByPosition(tid1, 50);
+        REQUIRE(timeline->isClip(first));
+        CHECK(timeline->getCurrentSelection() == std::unordered_set<int>{first});
+        const QString firstId = timeline->getClipBinId(first);
+        REQUIRE(firstId != sourceId);
+        REQUIRE(undoStack->index() == before + 1);
+        undoStack->undo();
+        CHECK_FALSE(binModel->hasClip(firstId));
+        CHECK(timeline->getClipByPosition(tid1, 50) == -1);
+        CHECK(binModel->hasClip(sourceId));
+        undoStack->redo();
+        REQUIRE(timeline->getClipByPosition(tid1, 50) == first);
+        const auto firstClip = binModel->getClipByBinID(firstId);
+        const auto sourceClip = binModel->getClipByBinID(sourceId);
+        REQUIRE(firstClip);
+        CHECK(firstClip->hash() != sourceClip->hash());
+        CHECK(firstClip->getProducerProperty(QStringLiteral("kdenlive:control_uuid")) !=
+              sourceClip->getProducerProperty(QStringLiteral("kdenlive:control_uuid")));
+        CHECK(firstClip->getProducerProperty(QStringLiteral("xmldata")) == titleXml);
+        const QString firstHash = firstClip->hashForThumbs();
+        const QString updated = QStringLiteral("как ты");
+        const QString updatedXml = QString(titleXml).replace(greeting, updated);
+        firstClip->setProperties({{QStringLiteral("kdenlive:clipname"), updated}, {QStringLiteral("xmldata"), updatedXml},
+                                  {QStringLiteral("force_reload"), QStringLiteral("1")}});
+        CHECK_FALSE(firstClip->hashForThumbs().isEmpty());
+        CHECK(firstClip->hashForThumbs() != firstHash);
+        CHECK(firstClip->getProducerProperty(QStringLiteral("xmldata")) == updatedXml);
+        CHECK(sourceClip->getProducerProperty(QStringLiteral("xmldata")) == titleXml);
+        CHECK(timeline->getClipName(source) == greeting);
+        CHECK(timeline->getClipName(first) == QStringLiteral("как ты"));
+        REQUIRE(TimelineFunctions::pasteClips(timeline, copy, tid1, 100));
+        const int second = timeline->getClipByPosition(tid1, 100);
+        REQUIRE(timeline->isClip(second));
+        CHECK(timeline->getClipBinId(second) != firstId);
+        CHECK(timeline->getClipBinId(second) != sourceId);
+        CHECK(timeline->getClipName(second) == greeting);
+        REQUIRE(TimelineFunctions::pasteClips(timeline, move, tid1, 150));
+        CHECK(timeline->getClipBinId(timeline->getClipByPosition(tid1, 150)) == sourceId);
+        const auto fromBin = TitleClipboard::binScene(firstClip);
+        REQUIRE(TimelineFunctions::pasteClips(timeline, fromBin, tid1, 200));
+        const int fromBinId = timeline->getClipByPosition(tid1, 200);
+        REQUIRE(timeline->isClip(fromBinId));
+        CHECK(timeline->getClipBinId(fromBinId) != firstId);
+        CHECK(timeline->getClipName(fromBinId) == updated);
+        CHECK(timeline->getClipPlaytime(fromBinId) == 50);
+        CHECK(binModel->getClipByBinID(timeline->getClipBinId(fromBinId))->getProducerProperty(QStringLiteral("xmldata")) == updatedXml);
+        // The text copied to the clipboard must survive later edits to the source.
+        firstClip->setProperties({{QStringLiteral("kdenlive:clipname"), greeting}, {QStringLiteral("xmldata"), titleXml},
+                                  {QStringLiteral("force_reload"), QStringLiteral("1")}});
+        REQUIRE(TimelineFunctions::pasteClips(timeline, fromBin, tid1, 250));
+        const int snapshot = timeline->getClipByPosition(tid1, 250);
+        REQUIRE(timeline->isClip(snapshot));
+        CHECK(timeline->getClipName(snapshot) == updated);
+        CHECK(binModel->getClipByBinID(timeline->getClipBinId(snapshot))->getProducerProperty(QStringLiteral("xmldata")) == updatedXml);
+        CHECK(timeline->getClipName(first) == greeting);
+        // A failed paste on occupied frames must not leave a stray bin item.
+        const int binCount = binModel->clipsCount();
+        const int history = undoStack->index();
+        CHECK_FALSE(TimelineFunctions::pasteClips(timeline, copy, tid1, 25));
+        CHECK(binModel->clipsCount() == binCount);
+        CHECK(undoStack->index() == history);
+        // The bin selection can be edited on the very next key event.
+        QDomDocument binData;
+        REQUIRE(binData.setContent(fromBin));
+        auto producer = binData.documentElement().firstChildElement(QStringLiteral("bin")).firstChildElement(QStringLiteral("producer"));
+        Fun undo = [] { return true; };
+        Fun redo = [] { return true; };
+        QString pastedId;
+        REQUIRE(TitleClipboard::pasteTitle(firstClip, producer, pastedId, undo, redo, QStringLiteral("-1")));
+        const auto pasted = binModel->getClipByBinID(pastedId);
+        REQUIRE(pasted);
+        CHECK(pasted->statusReady());
+        CHECK(pasted->clipName() == updated);
+        CHECK(pasted->hash() != firstClip->hash());
+        REQUIRE(undo());
+        CHECK_FALSE(binModel->hasClip(pastedId));
+        REQUIRE(redo());
+        REQUIRE(binModel->getClipByBinID(pastedId)->statusReady());
+        REQUIRE(timeline->checkConsistency());
+        pCore->taskManager.slotCancelJobs();
+    }
 
     SECTION("Simple copy paste of one clip")
     {
@@ -1316,7 +1789,6 @@ TEST_CASE("Copy/paste", "[CP]")
         cid4 = KdenliveTests::groupsModel(timeline)->getSplitPartner(cid3);
         state2(tid2b);
     }
-    pCore->projectManager()->closeCurrentDocument(false, false);
 }
 
 TEST_CASE("Advanced trimming operations: Slip", "[TrimmingSlip]")

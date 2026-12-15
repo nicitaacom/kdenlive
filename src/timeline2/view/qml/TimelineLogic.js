@@ -6,24 +6,18 @@
 */
 
 function scrollIfNeeded() {
-    if (!scrollView) return;
-    var x = root.consumerPosition * timeline.scaleFactor;
-    if (x > scrollView.contentX + scrollView.width - 50)
-        scrollView.contentX = x - scrollView.width + 50;
-    else if (x < 50)
-        scrollView.contentX = 0;
-    else if (x < scrollView.contentX + 50)
-        scrollView.contentX = x - 50;
+    scrollToPosIfNeeded(root.consumerPosition * root.timeScale);
 }
 
 function scrollToPosIfNeeded(xpos) {
-    if (!scrollView) return;
-    if (xpos > scrollView.contentX + scrollView.width - 50)
-        scrollView.contentX = x - scrollView.width + 50;
-    else if (xpos < 50)
-        scrollView.contentX = 0;
-    else if (xpos < scrollView.contentX + 50)
-        scrollView.contentX = x - 50;
+    if (!scrollView || scrollView.width <= 0) return;
+    const margin = Math.min(50, scrollView.width / 2);
+    if (xpos > scrollView.contentX + scrollView.width - margin) {
+        const limit = Math.max(0, scrollView.contentWidth - scrollView.width);
+        scrollView.contentX = Math.min(limit, xpos - scrollView.width + margin);
+    } else if (xpos < scrollView.contentX + margin) {
+        scrollView.contentX = Math.max(0, xpos - margin);
+    }
 }
 
 function getTrackIndexFromPos(pos) {
@@ -79,10 +73,10 @@ function getTrackHeaderById(id) {
 }
 
 function getTrackById(id) {
-    var i = 0;
-    for (; i < tracksRepeater.count; i++) {
-        if (tracksRepeater.itemAt(i).trackInternalId === id) {
-            return tracksRepeater.itemAt(i);
+    for (let i = 0; i < tracksRepeater.count; ++i) {
+        const track = tracksRepeater.itemAt(i);
+        if (track && track.trackInternalId === id) {
+            return track;
         }
     }
     return 0

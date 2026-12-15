@@ -7,6 +7,7 @@ set(kdenlive_SRCS
   timeline2/model/clipmodel.cpp
   timeline2/model/compositionmodel.cpp
   timeline2/model/groupsmodel.cpp
+  timeline2/model/imageclipboard.cpp
   timeline2/model/snapmodel.cpp
   timeline2/model/clipsnapmodel.cpp
   timeline2/model/timelinefunctions.cpp

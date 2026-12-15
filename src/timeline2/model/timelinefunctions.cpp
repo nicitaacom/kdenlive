@@ -13,6 +13,7 @@ SPDX-License-Identifier: GPL-3.0-only OR LicenseRef-KDE-Accepted-GPL
 #include "bin/projectclip.h"
 #include "bin/projectfolder.h"
 #include "bin/projectitemmodel.h"
+#include "bin/titleclipboard.h"
 #include "clipmodel.hpp"
 #include "compositionmodel.hpp"
 #include "core.h"
@@ -1859,7 +1860,8 @@ TimelineFunctions::TimelineTracksInfo TimelineFunctions::getAVTracksIds(const st
     return tracks;
 }
 
-QString TimelineFunctions::copyClips(const std::shared_ptr<TimelineItemModel> &timeline, const std::unordered_set<int> &itemIds, int mainClip)
+QString TimelineFunctions::copyClips(const std::shared_ptr<TimelineItemModel> &timeline, const std::unordered_set<int> &itemIds, int mainClip,
+                                     bool independentTitles)
 {
     int mainId = *(itemIds.begin());
     // We need to retrieve ALL the involved clips, ie those who are also grouped with the given clips
@@ -1942,12 +1944,19 @@ QString TimelineFunctions::copyClips(const std::shared_ptr<TimelineItemModel> &t
         }
     }
     includedItems.removeDuplicates();
+    const auto directCount = binIds.size();
     binIds << includedItems;
+    binIds.removeDuplicates();
 
-    for (const QString &id : std::as_const(binIds)) {
-        std::shared_ptr<ProjectClip> clip = pCore->projectItemModel()->getClipByBinID(id);
+    for (int index = 0; index < binIds.size(); ++index) {
+        std::shared_ptr<ProjectClip> clip = pCore->projectItemModel()->getClipByBinID(binIds.at(index));
         QDomDocument tmp;
-        container2.appendChild(clip->toXml(tmp));
+        auto producer = clip->toXml(tmp);
+        // Only fork directly copied titles. A nested sequence still owns its own sources.
+        if (independentTitles && index < directCount && TitleClipboard::isTitle(clip)) {
+            TitleClipboard::markCopy(producer);
+        }
+        container2.appendChild(producer);
     }
     container.setAttribute(QStringLiteral("offset"), offset);
     container.setAttribute(QStringLiteral("duration"), lastFrame - offset);
@@ -2010,14 +2019,18 @@ QString TimelineFunctions::copyClips(const std::shared_ptr<TimelineItemModel> &t
         }
     });
 
-    qDebug() << "==============\n GROUP ROOTS: ";
-    for (int gp : groupRoots) {
-        qDebug() << "GROUP: " << gp;
+    // Standalone clips are already described above. Only serialize actual
+    // groups, otherwise paste tries to rebuild a group from a leaf node.
+    for (auto it = groupRoots.begin(); it != groupRoots.end();) {
+        if (timeline->m_groups->getType(*it) == GroupType::Leaf) {
+            it = groupRoots.erase(it);
+        } else {
+            ++it;
+        }
     }
-    qDebug() << "\n=======";
-    grp.appendChild(copiedItems.createTextNode(timeline->m_groups->toJson(groupRoots)));
-
-    qDebug() << " / // / PASTED DOC: \n\n" << copiedItems.toString() << "\n\n------------";
+    if (!groupRoots.empty()) {
+        grp.appendChild(copiedItems.createTextNode(timeline->m_groups->toJson(groupRoots)));
+    }
     return copiedItems.toString();
 }
 
@@ -2108,13 +2121,11 @@ bool TimelineFunctions::pasteClipsWithUndo(const std::shared_ptr<TimelineItemMod
 bool TimelineFunctions::pasteClips(const std::shared_ptr<TimelineItemModel> &timeline, const QString &pasteString, int trackId, int position, Fun &undo,
                                    Fun &redo, int inPos, int duration, bool select)
 {
-    timeline->requestClearSelection();
     if (!semaphore.tryAcquire(1)) {
         pCore->displayMessage(i18n("Another paste operation is in progress"), ErrorMessage, 500);
-        while (!semaphore.tryAcquire(1)) {
-            qApp->processEvents();
-        }
+        return false;
     }
+    timeline->requestClearSelection();
     waitingBinIds.clear();
     sequencesToInit.clear();
     QDomDocument copiedItems;
@@ -2314,8 +2325,25 @@ bool TimelineFunctions::pasteClips(const std::shared_ptr<TimelineItemModel> &tim
                 // Invalid clip, maybe black track from a sequence, ignore
                 continue;
             }
+            const bool copyTitle = TitleClipboard::isCopy(currentProd);
+            if (copyTitle) {
+                const auto source = pCore->projectItemModel()->getClipByBinID(clipId);
+                if (TitleClipboard::isTitle(source)) {
+                    QString updatedId;
+                    // Map repeated pieces to one independent title within this paste.
+                    if (!TitleClipboard::pasteTitle(source, currentProd, updatedId, undo, redo)) {
+                        undo();
+                        semaphore.release();
+                        pCore->displayMessage(i18n("Could not copy the title."), ErrorMessage, 3500);
+                        return false;
+                    }
+                    mappedIds.insert(clipId, updatedId);
+                    continue;
+                }
+                TitleClipboard::resetIdentity(currentProd);
+            }
             const QString clipHash = Xml::getXmlProperty(currentProd, QStringLiteral("kdenlive:file_hash"));
-            if (!pCore->projectItemModel()->validateClip(clipId, clipHash)) {
+            if (copyTitle || !pCore->projectItemModel()->validateClip(clipId, clipHash)) {
                 // This clip is different in project and in paste data, create a copy
                 QString updatedId = QString::number(pCore->projectItemModel()->getFreeClipId());
                 mappedIds.insert(clipId, updatedId);
@@ -2450,10 +2478,14 @@ bool TimelineFunctions::pasteClips(const std::shared_ptr<TimelineItemModel> &tim
 
                 // Check if we already have a clip with same hash in pasted clips folder
                 const QString clipHash = Xml::getXmlProperty(currentProd, QStringLiteral("kdenlive:file_hash"));
-                const QString existingId = pCore->projectItemModel()->validateClipInFolder(folderId, clipHash, ctrlUuid);
+                const bool copyTitle = TitleClipboard::isCopy(currentProd);
+                const QString existingId = copyTitle ? QString() : pCore->projectItemModel()->validateClipInFolder(folderId, clipHash, ctrlUuid);
                 if (!existingId.isEmpty()) {
                     mappedIds.insert(clipId, existingId);
                     continue;
+                }
+                if (copyTitle) {
+                    TitleClipboard::resetIdentity(currentProd);
                 }
                 clipId = useFreeBinId(currentProd, clipId, mappedIds);
                 if (Xml::hasXmlProperty(currentProd, QStringLiteral("kdenlive:clip_type"))) {

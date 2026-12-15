@@ -36,6 +36,7 @@
 #include "timeline2/model/clipmodel.hpp"
 #include "timeline2/model/compositionmodel.hpp"
 #include "timeline2/model/groupsmodel.hpp"
+#include "timeline2/model/imageclipboard.hpp"
 #include "timeline2/model/timelinefunctions.hpp"
 #include "timeline2/model/trackmodel.hpp"
 #include "timeline2/view/dialogs/clipdurationdialog.h"
@@ -934,14 +935,14 @@ std::pair<int, int> TimelineController::selectionPosition(int *aTracks, int *vTr
     return {position, targetTrackId};
 }
 
-int TimelineController::copyItem()
+int TimelineController::copyItem(bool independentTitles)
 {
     std::unordered_set<int> selectedIds = m_model->getCurrentSelection();
     if (selectedIds.empty()) {
         return -1;
     }
     int clipId = *(selectedIds.begin());
-    const QString copyString = TimelineFunctions::copyClips(m_model, selectedIds, getMainSelectedClip());
+    const QString copyString = TimelineFunctions::copyClips(m_model, selectedIds, getMainSelectedClip(), independentTitles);
     QClipboard *clipboard = QApplication::clipboard();
     clipboard->setText(copyString);
     m_root->setProperty("copiedClip", clipId);
@@ -950,7 +951,7 @@ int TimelineController::copyItem()
 
 void TimelineController::cutItem()
 {
-    copyItem();
+    copyItem(false);
     deleteSelectedClips();
 }
 
@@ -985,21 +986,35 @@ std::pair<int, QString> TimelineController::getCopyItemData()
         return {-1, QString()};
     }
     int clipId = *(selectedIds.begin());
-    QString copyString = TimelineFunctions::copyClips(m_model, selectedIds);
+    // Moving a selection into a sequence keeps its original bin references.
+    QString copyString = TimelineFunctions::copyClips(m_model, selectedIds, -1, false);
     return {clipId, copyString};
 }
 
 bool TimelineController::pasteItem(int position, int tid)
 {
     QClipboard *clipboard = QApplication::clipboard();
-    QString txt = clipboard->text();
     if (tid == -1) {
         tid = m_activeTrack;
     }
     if (position == -1) {
         position = getMenuOrTimelinePos();
     }
-    return TimelineFunctions::pasteClips(m_model, txt, tid, position);
+    const auto *data = clipboard->mimeData();
+    if (data && ImageClipboard::canPaste(*data)) {
+        const auto track = ImageClipboard::paste(m_model, *data, tid, position);
+        if (track && m_root) {
+            // Wait for a newly inserted top track before revealing the paste.
+            QMetaObject::invokeMethod(m_root, "revealPaste", Qt::QueuedConnection, Q_ARG(QVariant, *track), Q_ARG(QVariant, position));
+            if (auto *window = pCore->window()) {
+                window->showActionStatus(i18n("Pasted image on %1", m_model->getTrackTagById(*track)), OperationCompletedMessage, 2000);
+            }
+        }
+        return track.has_value();
+    }
+    // Keep the pasted items selected for the next command (Enter, Shift+E,
+    // move, etc.) just like Duplicate.
+    return TimelineFunctions::pasteClips(m_model, clipboard->text(), tid, position, QString(), true);
 }
 
 QString TimelineController::timecode(int frames) const
@@ -1511,6 +1526,7 @@ int TimelineController::getMainSelectedClip()
 {
     int clipId = m_root->property("mainItemId").toInt();
     if (clipId == -1 || !isInSelection(clipId)) {
+        clipId = -1;
         std::unordered_set<int> sel = m_model->getCurrentSelection();
         for (int i : sel) {
             if (m_model->isClip(i)) {

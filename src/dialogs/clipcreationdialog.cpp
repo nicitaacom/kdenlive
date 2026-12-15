@@ -341,8 +341,9 @@ void ClipCreationDialog::createTitleClip(KdenliveDoc *doc, const QString &parent
     if (dia_ui->exec() == QDialog::Accepted) {
         // Ready, create clip xml
         std::unordered_map<QString, QString> properties;
-        properties[QStringLiteral("xmldata")] = dia_ui->xml().toString();
-        QString titleSuggestion = dia_ui->titleSuggest();
+        const auto title = dia_ui->xml();
+        properties[QStringLiteral("xmldata")] = title.toString();
+        const QString titleSuggestion = TitleDocument::titleLabel(title);
 
         ClipCreator::createTitleClip(properties, dia_ui->duration(), titleSuggestion.isEmpty() ? i18n("Title clip") : titleSuggestion, parentFolder,
                                      std::move(model), readyCallBack);

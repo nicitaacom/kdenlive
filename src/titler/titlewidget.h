@@ -22,6 +22,7 @@
 #include <KNSWidgets/Action>
 #include <QMap>
 #include <QModelIndex>
+#include <QPointer>
 #include <QSignalMapper>
 
 class PatternsModel;
@@ -96,12 +97,10 @@ public:
     /** @brief Retrieves a list of all available title templates. */
     static void refreshTitleTemplates(const QString &projectPath);
 
-    /** @brief Returns a title name suggestion based on content */
-    const QString titleSuggest();
-
 protected:
     void resizeEvent(QResizeEvent *event) override;
     void keyPressEvent(QKeyEvent *e) override;
+    bool eventFilter(QObject *watched, QEvent *event) override;
 
 private:
     /** @brief Rectangle describing the animation start viewport. */
@@ -112,6 +111,11 @@ private:
 
     /** @brief Scene for the titler. */
     GraphicsSceneRectMove *m_scene;
+    QPointer<MyTextItem> m_textTarget;
+    QMetaObject::Connection m_textConnection;
+    void setTextTarget(MyTextItem *item);
+    void editTitleText();
+    void syncReveal();
 
     /** @brief Initialises the animation properties (viewport size, etc.). */
     void initAnimation();

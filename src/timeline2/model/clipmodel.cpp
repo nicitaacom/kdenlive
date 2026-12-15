@@ -1566,7 +1566,7 @@ int ClipModel::getMaxDuration() const
 
 const QString ClipModel::clipName() const
 {
-    return pCore->projectItemModel()->getClipByBinID(m_binClipId)->clipName();
+    return pCore->projectItemModel()->getClipByBinID(m_binClipId)->timelineName();
 }
 
 const QString ClipModel::clipTag() const

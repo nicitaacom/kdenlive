@@ -54,17 +54,14 @@ public:
 
     QImage get(const QString &key)
     {
-        if (!contains(key)) {
+        const auto entry = m_cache.find(key);
+        if (entry == m_cache.end()) {
             return QImage();
         }
-        // when a get operation occurs, we put the corresponding list item in front to remember last access
-        std::pair<QString, std::pair<QImage, int>> data;
-        auto it = m_cache.at(key);
-        std::swap(data, (*it));                                         // take data out without copy
-        QImage result = data.second.first;                              // a copy occurs here
-        m_data.erase(it);                                               // delete old iterator
-        m_cache[key] = m_data.emplace(m_data.begin(), std::move(data)); // reinsert without copy and store iterator
-        return result;
+        // Promote the existing node without allocation. Splice preserves the
+        // list iterator held by the lookup table.
+        m_data.splice(m_data.begin(), m_data, entry->second);
+        return entry->second->second.first;
     }
     void clear()
     {
@@ -91,7 +88,7 @@ protected:
     int m_currentCost{0};
 
     // The data is stored as (key,(image, cost)) in a std::list that serves as a
-    // FIFO queue. If m_maxCost is exceeded, elements are removed from the
+    // LRU queue. If m_maxCost is exceeded, elements are removed from the
     // end of the list until the sum of the costs in the list is less than m_maxCost.
     std::list<std::pair<QString, std::pair<QImage, int>>> m_data;
     // m_cache keeps a mapping from the key to an iterator that represents the
@@ -114,7 +111,7 @@ bool ThumbnailCache::hasThumbnail(const QString &binId, int pos, bool volatileOn
 {
     QMutexLocker locker(&m_mutex);
     bool ok = false;
-    auto key = pos < 0 ? getAudioKey(binId, &ok).constFirst() : getKey(binId, pos, &ok);
+    auto key = pos < 0 ? getAudioKey(binId, &ok).value(0) : getKey(binId, pos, &ok);
     if (ok && m_volatileCache->contains(key)) {
         return true;
     }
@@ -130,7 +127,7 @@ QImage ThumbnailCache::getAudioThumbnail(const QString &binId, bool volatileOnly
 {
     QMutexLocker locker(&m_mutex);
     bool ok = false;
-    auto key = getAudioKey(binId, &ok).constFirst();
+    auto key = getAudioKey(binId, &ok).value(0);
     if (ok && m_volatileCache->contains(key)) {
         return m_volatileCache->get(key);
     }
@@ -139,9 +136,7 @@ QImage ThumbnailCache::getAudioThumbnail(const QString &binId, bool volatileOnly
     }
     QDir thumbFolder = getDir(true, &ok);
     if (ok && thumbFolder.exists(key)) {
-        if (std::find(m_storedOnDisk[binId].begin(), m_storedOnDisk[binId].end(), -1) != m_storedOnDisk[binId].end()) {
-            m_storedOnDisk[binId].push_back(-1);
-        }
+        m_storedOnDisk[binId].insert(-1);
         locker.unlock();
         return QImage(thumbFolder.absoluteFilePath(key));
     }
@@ -180,10 +175,7 @@ QImage ThumbnailCache::getThumbnail(QString hash, const QString &binId, int pos,
     bool ok = false;
     QDir thumbFolder = getDir(false, &ok);
     if (ok && thumbFolder.exists(hash)) {
-        if (m_storedOnDisk.find(binId) == m_storedOnDisk.end() ||
-            std::find(m_storedOnDisk[binId].begin(), m_storedOnDisk[binId].end(), pos) == m_storedOnDisk[binId].end()) {
-            m_storedOnDisk[binId].push_back(pos);
-        }
+        m_storedOnDisk[binId].insert(pos);
         locker.unlock();
         return QImage(thumbFolder.absoluteFilePath(hash));
     }
@@ -204,41 +196,34 @@ QImage ThumbnailCache::getThumbnail(const QString &binId, int pos, bool volatile
     }
     QDir thumbFolder = getDir(false, &ok);
     if (ok && thumbFolder.exists(key)) {
-        if (m_storedOnDisk.find(binId) == m_storedOnDisk.end() ||
-            std::find(m_storedOnDisk[binId].begin(), m_storedOnDisk[binId].end(), pos) == m_storedOnDisk[binId].end()) {
-            m_storedOnDisk[binId].push_back(pos);
-        }
+        m_storedOnDisk[binId].insert(pos);
         locker.unlock();
         return QImage(thumbFolder.absoluteFilePath(key));
     }
     return QImage();
 }
 
-void ThumbnailCache::storeThumbnail(const QString &binId, int pos, const QImage &img, bool persistent)
+void ThumbnailCache::storeThumbnail(const QString &binId, int pos, const QImage &img, bool persistent, const QString &sourceHash)
 {
-    if (pCore->projectItemModel()->closing) {
+    if (img.isNull() || pCore->projectItemModel()->closing) {
         return;
     }
     QMutexLocker locker(&m_mutex);
     bool ok = false;
     const QString key = getKey(binId, pos, &ok);
-    if (!ok) {
+    if (!ok || (!sourceHash.isEmpty() && !key.startsWith(sourceHash + QLatin1Char('#')))) {
         return;
     }
     // if volatile cache also contains this entry, update it
     if (m_volatileCache->contains(key)) {
         m_volatileCache->remove(key);
-    } else {
-        m_storedVolatile[binId].push_back(pos);
     }
+    m_storedVolatile[binId].insert(pos);
     m_volatileCache->insert(key, img, (int)img.sizeInBytes());
     if (persistent) {
         QDir thumbFolder = getDir(false, &ok);
         if (ok) {
-            if (m_storedOnDisk.find(binId) == m_storedOnDisk.end() ||
-                std::find(m_storedOnDisk[binId].begin(), m_storedOnDisk[binId].end(), pos) == m_storedOnDisk[binId].end()) {
-                m_storedOnDisk[binId].push_back(pos);
-            }
+            m_storedOnDisk[binId].insert(pos);
             locker.unlock();
             if (!img.save(thumbFolder.absoluteFilePath(key))) {
                 qDebug() << ".............\n!!!!!!!! ERROR SAVING THUMB in: " << thumbFolder.absoluteFilePath(key);
@@ -249,6 +234,7 @@ void ThumbnailCache::storeThumbnail(const QString &binId, int pos, const QImage 
 
 bool ThumbnailCache::checkIntegrity() const
 {
+    QMutexLocker locker(&m_mutex);
     return m_volatileCache->checkIntegrity();
 }
 
@@ -260,25 +246,21 @@ void ThumbnailCache::saveCachedThumbs(const std::unordered_map<QString, std::vec
         return;
     }
     QMutexLocker locker(&m_mutex);
-    for (auto &key : keys) {
-        bool ok;
-        for (const auto &pos : key.second) {
-            if (m_storedOnDisk.find(key.first) == m_storedOnDisk.end() ||
-                std::find(m_storedOnDisk[key.first].begin(), m_storedOnDisk[key.first].end(), pos) == m_storedOnDisk[key.first].end()) {
-                const QString thumbKey = getKey(key.first, pos, &ok);
-                if (!ok) {
-                    continue;
-                }
-                if (!thumbFolder.exists(thumbKey) && m_volatileCache->contains(thumbKey)) {
-                    QImage img = m_volatileCache->get(thumbKey);
-                    if (!img.save(thumbFolder.absoluteFilePath(thumbKey))) {
-                        qDebug() << "// Error writing thumbnails to " << thumbFolder.absolutePath();
-                        break;
-                    } else {
-                        m_storedOnDisk[key.first].push_back(pos);
-                    }
-                }
+    for (const auto &[binId, positions] : keys) {
+        auto &stored = m_storedOnDisk[binId];
+        for (int pos : positions) {
+            if (stored.count(pos)) {
+                continue;
             }
+            const QString thumbKey = getKey(binId, pos, &ok);
+            if (!ok || !m_volatileCache->contains(thumbKey)) {
+                continue;
+            }
+            if (!thumbFolder.exists(thumbKey) && !m_volatileCache->get(thumbKey).save(thumbFolder.absoluteFilePath(thumbKey))) {
+                qDebug() << "// Error writing thumbnails to " << thumbFolder.absolutePath();
+                break;
+            }
+            stored.insert(pos);
         }
     }
 }
@@ -290,9 +272,9 @@ void ThumbnailCache::invalidateThumbsForClip(const QString &binId, std::set<int>
     if (m_storedVolatile.find(binId) != m_storedVolatile.end()) {
         if (frames.size() > 0) {
             // Remove only specified frames
-            auto cachedFrames = m_storedVolatile.at(binId);
+            auto &cachedFrames = m_storedVolatile.at(binId);
             for (auto &f : frames) {
-                auto it = std::find(cachedFrames.begin(), cachedFrames.end(), f);
+                auto it = cachedFrames.find(f);
                 if (it != cachedFrames.end()) {
                     auto key = getKey(binId, f, &ok);
                     if (ok) {
@@ -301,7 +283,6 @@ void ThumbnailCache::invalidateThumbsForClip(const QString &binId, std::set<int>
                     }
                 }
             }
-            m_storedVolatile[binId] = cachedFrames;
         } else {
             // Remove all thumbs
             for (int pos : m_storedVolatile.at(binId)) {
@@ -319,9 +300,9 @@ void ThumbnailCache::invalidateThumbsForClip(const QString &binId, std::set<int>
         // Remove persistent cache
         if (frames.size() > 0) {
             // Remove only specified frames
-            auto cachedFrames = m_storedOnDisk.at(binId);
+            auto &cachedFrames = m_storedOnDisk.at(binId);
             for (auto &f : frames) {
-                auto it = std::find(cachedFrames.begin(), cachedFrames.end(), f);
+                auto it = cachedFrames.find(f);
                 if (it != cachedFrames.end()) {
                     auto key = getKey(binId, f, &ok);
                     if (ok) {
@@ -329,7 +310,6 @@ void ThumbnailCache::invalidateThumbsForClip(const QString &binId, std::set<int>
                         cachedFrames.erase(it);
                     }
                 }
-                m_storedOnDisk[binId] = cachedFrames;
             }
         } else {
             // Remove all thumbs
@@ -376,7 +356,9 @@ QString ThumbnailCache::getKey(const QString &binId, int pos, bool *ok)
     if (!*ok) {
         return QString();
     }
-    return binClip->hashForThumbs() + QLatin1Char('#') + QString::number(pos) + QStringLiteral(".jpg");
+    const auto hash = binClip->hashForThumbs();
+    *ok = !hash.isEmpty();
+    return *ok ? hash + QLatin1Char('#') + QString::number(pos) + QStringLiteral(".jpg") : QString();
 }
 
 // static

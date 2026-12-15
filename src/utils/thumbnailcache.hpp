@@ -13,6 +13,7 @@
 #include <mutex>
 #include <set>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 /** @class ThumbnailCache
@@ -49,12 +50,14 @@ public:
     QImage getAudioThumbnail(const QString &binId, bool volatileOnly = false) const;
     const QList<QUrl> getAudioThumbPath(const QString &binId) const;
 
-    /** @brief Get a given thumbnail from the cache
+    /** @brief Store a rendered frame in the cache
        @param binId is the id of the queried clip
        @param pos is the position where we query
-       @param persistent if true, we store the image in the persistent cache, which generates a disk access
+       @param img is the rendered thumbnail
+       @param persistent also store the image on disk
+       @param sourceHash discard the result if the clip changed while it was rendering
     */
-    void storeThumbnail(const QString &binId, int pos, const QImage &img, bool persistent = false);
+    void storeThumbnail(const QString &binId, int pos, const QImage &img, bool persistent = false, const QString &sourceHash = {});
 
     /** @brief Removes all the thumbnails for a given clip */
     void invalidateThumbsForClip(const QString &binId, std::set<int> frames = {});
@@ -88,6 +91,6 @@ protected:
 
     // the following maps keeps track of the positions that we store for each clip in volatile caches.
     // Note that we don't track deletions due to items dropped from the cache. So the maps can contain more items that are currently stored.
-    std::unordered_map<QString, std::vector<int>> m_storedVolatile;
-    mutable std::unordered_map<QString, std::vector<int>> m_storedOnDisk;
+    std::unordered_map<QString, std::unordered_set<int>> m_storedVolatile;
+    mutable std::unordered_map<QString, std::unordered_set<int>> m_storedOnDisk;
 };

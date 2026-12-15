@@ -22,6 +22,7 @@
 #include <QApplication>
 #include <QDomDocument>
 #include <QMimeDatabase>
+#include <mlt++/MltProducer.h>
 #include <utility>
 
 namespace {
@@ -56,6 +57,14 @@ QDomElement createProducer(QDomDocument &xml, ClipType::ProducerType type, const
 }
 
 } // namespace
+
+std::shared_ptr<Mlt::Producer> ClipCreator::createImageProducer(Mlt::Profile &profile, const QString &path)
+{
+    // Opening the qimage service directly skips MLT's loader. A compositor
+    // requesting RGBA would then get three-byte RGB pixels for opaque PNGs.
+    const auto resource = QStringLiteral("qimage:") + path;
+    return std::make_shared<Mlt::Producer>(profile, nullptr, resource.toUtf8().constData());
+}
 
 QString ClipCreator::createTitleClip(const std::unordered_map<QString, QString> &properties, int duration, const QString &name, const QString &parentFolder,
                                      const std::shared_ptr<ProjectItemModel> &model, const std::function<void(const QString &)> &readyCallBack)

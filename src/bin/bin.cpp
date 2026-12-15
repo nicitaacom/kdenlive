@@ -8,6 +8,7 @@ SPDX-License-Identifier: GPL-3.0-only OR LicenseRef-KDE-Accepted-GPL
 
 #include "bin.h"
 #include "bin/sequenceclip.h"
+#include "bin/titleclipboard.h"
 #include "bincommands.h"
 #include "clipcreator.hpp"
 #include "core.h"
@@ -78,12 +79,15 @@ SPDX-License-Identifier: GPL-3.0-only OR LicenseRef-KDE-Accepted-GPL
 #include <KUrlRequesterDialog>
 #include <KXMLGUIFactory>
 
+#include <QClipboard>
 #include <QCryptographicHash>
 #include <QDrag>
 #include <QFile>
 #include <QHelpEvent>
+#include <QKeyEvent>
 #include <QMenu>
 #include <QMimeData>
+#include <QPointer>
 #include <QSlider>
 #include <QStyledItemDelegate>
 #include <QTimeLine>
@@ -112,7 +116,7 @@ static QIcon m_sequenceFolderIcon;
 
 static QColor binSelectionBackground(const QPalette &palette)
 {
-    return palette.base().color().lighter(150);
+    return KColorUtils::mix(palette.base().color(), palette.highlight().color(), 0.34);
 }
 
 static QColor binSelectionForeground(const QPalette &palette)
@@ -428,6 +432,8 @@ public:
             if (rowSelected) {
                 painter->fillRect(r1.adjusted(0, 1, 0, -1), binSelectionBackground(opt.palette));
                 painter->fillRect(QRect(r1.left(), r1.top() + 2, 3, qMax(1, r1.height() - 4)), opt.palette.highlight());
+            } else if (opt.state.testFlag(QStyle::State_MouseOver)) {
+                painter->fillRect(r1, KColorUtils::mix(opt.palette.base().color(), opt.palette.highlight().color(), .09));
             }
             painter->setPen(rowForeground);
             QRect r = r1;
@@ -1952,8 +1958,104 @@ void Bin::abortOperations()
     blockSignals(false);
 }
 
+bool Bin::handleTitleKey(QKeyEvent &key)
+{
+    const auto format = QStringLiteral("application/x-kdenlive-bin-title");
+    const bool edit = (key.modifiers() & ~Qt::KeypadModifier) == Qt::NoModifier &&
+                      (key.key() == Qt::Key_Return || key.key() == Qt::Key_Enter);
+    if (edit || key.matches(QKeySequence::Copy)) {
+        const auto clips = selectedClips();
+        if (clips.size() != 1 || !TitleClipboard::isTitle(clips.first()) || !clips.first()->statusReady()) {
+            return false;
+        }
+        key.accept();
+        if (key.type() == QEvent::KeyPress && !key.isAutoRepeat()) {
+            if (edit) {
+                showTitleWidget(clips.first());
+                return true;
+            }
+            const auto scene = TitleClipboard::binScene(clips.first());
+            if (!scene.isEmpty()) {
+                auto *mime = new QMimeData;
+                mime->setText(scene);
+                mime->setData(format, QByteArrayLiteral("1"));
+                QApplication::clipboard()->setMimeData(mime);
+                pCore->displayMessage(i18n("Title copied"), OperationCompletedMessage, 1500);
+            }
+        }
+        return true;
+    }
+    if (!key.matches(QKeySequence::Paste)) {
+        return false;
+    }
+    const auto *mime = QApplication::clipboard()->mimeData();
+    if (!mime || !mime->hasFormat(format)) {
+        return false;
+    }
+    key.accept();
+    if (key.type() != QEvent::KeyPress || key.isAutoRepeat()) {
+        return true;
+    }
+    QDomDocument doc;
+    if (doc.setContent(mime->text())) {
+        auto producer = doc.documentElement().firstChildElement(QStringLiteral("bin")).firstChildElement(QStringLiteral("producer"));
+        if (TitleClipboard::isCopy(producer)) {
+            auto folder = getCurrentFolder();
+            if (folder.toInt() == m_itemModel->defaultSequencesFolder()) {
+                folder = m_itemModel->getRootFolder()->clipId();
+            }
+            const auto title = Xml::getXmlProperty(producer, QStringLiteral("kdenlive:clipname"), i18n("Title clip"));
+            Xml::setXmlProperty(producer, QStringLiteral("kdenlive:clipname"), generateDuplicateName(title, m_itemModel->getFolderByBinId(folder)));
+            QString id;
+            const auto select = [target = QPointer<Bin>(this)](const QString &binId) {
+                if (!target || !target->m_itemView) {
+                    return;
+                }
+                if (const auto copy = target->getBinClip(binId)) {
+                    target->selectClip(copy);
+                    // Set the current row directly. A view can toggle the selection
+                    // when Ctrl is still held during the paste shortcut.
+                    const auto index = target->m_proxyModel->mapFromSource(target->m_itemModel->getIndexFromItem(copy));
+                    target->m_proxyModel->selectionModel()->setCurrentIndex(index, QItemSelectionModel::ClearAndSelect | QItemSelectionModel::Rows);
+                }
+            };
+            const auto *project = pCore->currentDoc();
+            if (project && doc.documentElement().attribute(QStringLiteral("documentid")) == project->getDocumentProperty(QStringLiteral("documentid"))) {
+                // Make the copy current before handling the next key. The user
+                // can press Enter immediately after Ctrl+V to edit this title.
+                const auto source = m_itemModel->getClipByBinID(Xml::getXmlProperty(producer, QStringLiteral("kdenlive:id")));
+                Fun undo = [] { return true; };
+                Fun redo = [] { return true; };
+                if (TitleClipboard::pasteTitle(source, producer, id, undo, redo, folder)) {
+                    pCore->pushUndo(undo, redo, i18n("Paste title"));
+                    select(id);
+                    return true;
+                }
+            }
+            // A cross-project import has to load the producer first. Avoid
+            // opening the previously selected title while waiting for it.
+            m_proxyModel->selectionModel()->clearSelection();
+            id.clear();
+            TitleClipboard::resetIdentity(producer);
+            if (m_itemModel->requestAddBinClip(id, producer, folder, i18n("Paste title"), select)) {
+                return true;
+            }
+        }
+    }
+    pCore->displayMessage(i18n("Could not paste the title."), ErrorMessage, 2500);
+    return true;
+}
+
 bool Bin::eventFilter(QObject *obj, QEvent *event)
 {
+    if (obj == m_itemView) {
+        // Leave the clipboard alone in inline rename and search fields.
+        if (m_itemView->hasFocus() && (event->type() == QEvent::ShortcutOverride || event->type() == QEvent::KeyPress) &&
+            handleTitleKey(*static_cast<QKeyEvent *>(event))) {
+            return true;
+        }
+        return QWidget::eventFilter(obj, event);
+    }
     if (event->type() == QEvent::MouseButtonPress) {
         if (m_itemView && m_listType == BinTreeView) {
             // Folder state is only valid in tree view mode
@@ -2587,7 +2689,7 @@ void Bin::slotLocateClip()
         }
     }
 }
-QString Bin::generateDuplicateName(const QString &originalName, const QList<std::shared_ptr<AbstractProjectItem>> &existingItems)
+QString Bin::generateDuplicateName(const QString &originalName, const std::shared_ptr<AbstractProjectItem> &parentFolder)
 {
     // Group 1: Base Name
     // Group 2: Existing Number (if present, e.g. " (2)")
@@ -2607,7 +2709,8 @@ QString Bin::generateDuplicateName(const QString &originalName, const QList<std:
     const QString pattern = QStringLiteral(R"(^%1\s*\((?:(\d+))\)$)").arg(QRegularExpression::escape(baseName));
     const QRegularExpression countRegex(pattern, QRegularExpression::CaseInsensitiveOption);
 
-    for (const auto &item : existingItems) {
+    for (int i = 0; parentFolder && i < parentFolder->childCount(); ++i) {
+        const auto item = std::dynamic_pointer_cast<AbstractProjectItem>(parentFolder->child(i));
         if (!item) {
             continue;
         }
@@ -2693,16 +2796,6 @@ void Bin::slotDuplicateClip()
             QString newId;
             const QString parentFolderId = item->parent() ? item->parent()->clipId() : QString();
 
-            QList<std::shared_ptr<AbstractProjectItem>> siblings;
-            if (auto parentItem = item->parent()) {
-                siblings.reserve(parentItem->childCount());
-                for (int i = 0; i < parentItem->childCount(); ++i) {
-                    if (auto childItem = std::dynamic_pointer_cast<AbstractProjectItem>(parentItem->child(i))) {
-                        siblings.append(childItem);
-                    }
-                }
-            }
-
             if (currentItem->clipType() == ClipType::Timeline) {
                 const QUuid uuid = currentItem->getSequenceUuid();
                 if (m_doc->getTimelinesUuids().contains(uuid)) {
@@ -2737,7 +2830,7 @@ void Bin::slotDuplicateClip()
                 Fun undo = []() { return true; };
                 Fun redo = []() { return true; };
 
-                const QString newName = generateDuplicateName(item->name(), siblings);
+                const QString newName = generateDuplicateName(item->name(), item->parent());
                 xmlProd->set("kdenlive:clipname", newName.toUtf8().constData());
                 xmlProd->set("kdenlive:sequenceproperties.documentuuid", m_doc->uuid().toString().toUtf8().constData());
 
@@ -2751,14 +2844,15 @@ void Bin::slotDuplicateClip()
                 QDomDocument doc;
                 QDomElement xml = currentItem->toXml(doc);
                 if (!xml.isNull()) {
-                    const QString newName = generateDuplicateName(item->name(), siblings);
+                    const QString newName = generateDuplicateName(item->name(), item->parent());
                     Xml::setXmlProperty(xml, QStringLiteral("kdenlive:clipname"), newName);
 
-                    if (currentItem->clipType() == ClipType::Text) {
-                        // remove unique id
-                        Xml::removeXmlProperty(xml, QStringLiteral("kdenlive:uniqueId"));
+                    if (TitleClipboard::isTitle(currentItem)) {
+                        TitleClipboard::markCopy(xml);
+                        TitleClipboard::resetIdentity(xml);
+                    } else {
+                        Xml::removeXmlProperty(xml, QStringLiteral("kdenlive:control_uuid"));
                     }
-                    Xml::removeXmlProperty(xml, QStringLiteral("kdenlive:control_uuid"));
 
                     m_itemModel->requestAddBinClip(newId, xml, parentFolderId, i18n("Duplicate clip"), callBack);
                 }
@@ -3283,9 +3377,7 @@ void Bin::selectProxyModel(const QModelIndex &id)
                 m_clipsActionsMenu->setEnabled(!isFolder);
                 // Enable actions depending on clip type
                 for (auto &a : m_clipsActionsMenu->actions()) {
-                    qDebug() << "ACTION: " << a->text() << " = " << a->data().toString();
                     QString actionType = a->data().toString().section(QLatin1Char(';'), 1);
-                    qDebug() << ":::: COMPARING ACTIONTYPE: " << actionType << " = " << type;
                     if (actionType.isEmpty()) {
                         a->setEnabled(true);
                     } else if (actionType.contains(QLatin1Char('v')) && (type == ClipType::AV || type == ClipType::Video)) {
@@ -3468,6 +3560,7 @@ void Bin::slotInitView(QAction *action)
     }
     }
     m_itemView->setMouseTracking(true);
+    m_itemView->installEventFilter(this);
     m_itemView->viewport()->installEventFilter(this);
     m_iconSize = m_baseIconSize * ((m_listType == BinIconView ? qMax(1, m_slider->value()) : m_slider->value()) / 4.0);
     m_itemView->setIconSize(m_iconSize);
@@ -3840,6 +3933,9 @@ QAction *Bin::addBinAction(const QString &name, const QString &text, const QIcon
 void Bin::setupAddClipAction(QMenu *addClipMenu, ClipType::ProducerType type, const QString &name, const QString &text, const QIcon &icon)
 {
     QAction *action = addBinAction(name, text, icon, QStringLiteral("addclip"));
+    if (type == ClipType::Text) {
+        pCore->window()->actionCollection()->setDefaultShortcut(action, QKeySequence(Qt::CTRL | Qt::Key_T));
+    }
     action->setData(static_cast<QVariant>(type));
     addClipMenu->addAction(action);
     connect(action, &QAction::triggered, this, &Bin::slotCreateProjectClip);
@@ -5358,25 +5454,32 @@ void Bin::showTitleWidget(const std::shared_ptr<ProjectClip> &clip, int timeline
     QString path = clip->getProducerProperty(QStringLiteral("resource"));
     QDir titleFolder(m_doc->projectDataFolder() + QStringLiteral("/titles"));
     titleFolder.mkpath(QStringLiteral("."));
-    QList<int> clips = clip->timelineInstances();
-    // Temporarily hide this title clip in timeline so that it does not appear when requesting background frame
-    pCore->temporaryUnplug(clips, true);
-    TitleWidget dia_ui(QUrl(), titleFolder.absolutePath(), pCore->monitorManager()->projectMonitor(), pCore->window());
     QDomDocument doc;
-    QString xmldata = clip->getProducerProperty(QStringLiteral("xmldata"));
+    const QString xmldata = clip->getProducerProperty(QStringLiteral("xmldata"));
     if (xmldata.isEmpty() && QFile::exists(path)) {
         if (!Xml::docContentFromFile(doc, path, false)) {
             return;
         }
-    } else {
-        doc.setContent(xmldata);
+    } else if (!doc.setContent(xmldata)) {
+        pCore->displayMessage(i18n("Could not read the title."), ErrorMessage, 3500);
+        return;
     }
+    // Only hide the title after reading it successfully. Always reconnect it,
+    // including when the editor is dismissed without applying changes.
+    const QList<int> clips = clip->timelineInstances();
+    pCore->temporaryUnplug(clips, true);
+    TitleWidget dia_ui(QUrl(), titleFolder.absolutePath(), pCore->monitorManager()->projectMonitor(), pCore->window());
     dia_ui.setXml(path, doc, clip->clipId());
+    const QString previousText = TitleDocument::titleLabel(doc);
     int res = dia_ui.exec();
+    pCore->temporaryUnplug(clips, false);
     if (res == QDialog::Accepted) {
-        pCore->temporaryUnplug(clips, false);
         QMap<QString, QString> newprops;
-        newprops.insert(QStringLiteral("xmldata"), dia_ui.xml().toString());
+        const auto updated = dia_ui.xml();
+        const QString updatedXml = updated.toString();
+        if (updatedXml != doc.toString()) {
+            newprops.insert(QStringLiteral("xmldata"), updatedXml);
+        }
         if (dia_ui.duration() != clip->duration().frames(pCore->getCurrentFps())) {
             // duration changed, we need to update duration
             newprops.insert(QStringLiteral("out"), clip->framesToTime(dia_ui.duration() - 1));
@@ -5385,12 +5488,14 @@ void Bin::showTitleWidget(const std::shared_ptr<ProjectClip> &clip, int timeline
                 newprops.insert(QStringLiteral("kdenlive:duration"), clip->framesToTime(dia_ui.duration()));
             }
         }
-        if (clip->clipName().contains(i18n("(copy)"))) {
-            // We edited a duplicated title clip, update name from new content text
-            newprops.insert(QStringLiteral("kdenlive:clipname"), dia_ui.titleSuggest());
-            if (!path.isEmpty()) {
-                newprops.insert(QStringLiteral("resource"), QString());
-            }
+        const QString title = TitleDocument::titleLabel(updated);
+        const QString name = clip->clipName();
+        const QString label = title.isEmpty() ? i18n("Title clip") : title;
+        if (label != name && (title != previousText || name.contains(i18n("(copy)")) || name == i18n("Title clip"))) {
+            newprops.insert(QStringLiteral("kdenlive:clipname"), label);
+        }
+        if (newprops.isEmpty()) {
+            return;
         }
         if (!path.isEmpty()) {
             // we are editing an external file, asked if we want to detach from that file or save the result to that title file.
@@ -5408,20 +5513,21 @@ void Bin::showTitleWidget(const std::shared_ptr<ProjectClip> &clip, int timeline
             }
         }
         QMap<QString, QString> previousProps = clip->currentProperties(newprops);
-        // trigger producer reload
-        newprops.insert(QStringLiteral("force_reload"), QStringLiteral("1"));
-        previousProps.insert(QStringLiteral("force_reload"), QStringLiteral("1"));
+        if (newprops.contains(QStringLiteral("xmldata"))) {
+            newprops.insert(QStringLiteral("force_reload"), QStringLiteral("1"));
+            previousProps.insert(QStringLiteral("force_reload"), QStringLiteral("1"));
+        }
 
         slotEditClipCommand(clip->AbstractProjectItem::clipId(), previousProps, newprops);
         // when edit is triggered from the timeline, project monitor refresh is necessary after an edit is made
         pCore->refreshProjectMonitorOnce();
     } else {
-        pCore->temporaryUnplug(clips, false);
         if (res == QDialog::Accepted + 1) {
             // Ready, create clip xml
             std::unordered_map<QString, QString> properties;
-            properties[QStringLiteral("xmldata")] = dia_ui.xml().toString();
-            QString titleSuggestion = dia_ui.titleSuggest();
+            const auto title = dia_ui.xml();
+            properties[QStringLiteral("xmldata")] = title.toString();
+            const auto titleSuggestion = TitleDocument::titleLabel(title);
             // If the title was opened for editing from a timeline clip, offer to replace that timeline
             // clip with the newly created title as well (BUG: 498136).
             const QString originalBinId = clip->AbstractProjectItem::clipId();

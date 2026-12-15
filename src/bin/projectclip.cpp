@@ -29,8 +29,10 @@ SPDX-License-Identifier: GPL-3.0-only OR LicenseRef-KDE-Accepted-GPL
 #include "projectitemmodel.h"
 #include "projectsubclip.h"
 #include "timeline2/model/timelineitemmodel.hpp"
+#include "titler/titledocument.h"
 #include "utils/thumbnailcache.hpp"
 #include "utils/timecode.h"
+#include "xml/xml.hpp"
 
 #include <KIO/RenameDialog>
 #include <KImageCache>
@@ -101,6 +103,7 @@ ProjectClip::ProjectClip(const QString &id, const QIcon &thumb, const std::share
     m_outPoint = 0;
     m_date = date;
     updateDescription();
+    updateTitleLabel();
     if (m_clipType == ClipType::Audio) {
         m_thumbnail = QIcon::fromTheme(QStringLiteral("audio-x-generic"));
     } else {
@@ -533,11 +536,8 @@ void ProjectClip::setThumbnail(const QImage &img, int in, int out, bool inCache)
         std::static_pointer_cast<ProjectItemModel>(ptr)->onItemUpdated(std::static_pointer_cast<ProjectClip>(shared_from_this()),
                                                                        {AbstractProjectItem::DataThumbnail});
     }
-    if (!inCache) {
-        // Title clips always use the same thumb as bin, refresh
-        updateTimelineClips({TimelineModel::ClipThumbRole});
-    }
-    if (m_clipType == ClipType::AV || m_clipType == ClipType::Video) {
+    const bool video = m_clipType == ClipType::AV || m_clipType == ClipType::Video;
+    if (video) {
         // Also update zone thumbs
         int zonesCount = childCount();
         if (zonesCount > 0) {
@@ -549,6 +549,8 @@ void ProjectClip::setThumbnail(const QImage &img, int in, int out, bool inCache)
                 }
             }
         }
+    }
+    if (!inCache || video) {
         updateTimelineClips({TimelineModel::ClipThumbRole});
     }
 }
@@ -615,6 +617,8 @@ bool ProjectClip::setProducer(std::shared_ptr<Mlt::Producer> producer, bool gene
         updateRoles << AbstractProjectItem::DataDate;
     }
     updateDescription();
+    const auto previousLabel = m_titleLabel;
+    updateTitleLabel();
     m_temporaryUrl.clear();
     if (m_clipType == ClipType::Audio) {
         m_thumbnail = QIcon::fromTheme(QStringLiteral("audio-x-generic"));
@@ -694,7 +698,11 @@ bool ProjectClip::setProducer(std::shared_ptr<Mlt::Producer> producer, bool gene
         disconnect(&m_boundaryTimer, &QTimer::timeout, this, &ProjectClip::refreshBounds);
     }
     replaceInTimeline();
-    updateTimelineClips({TimelineModel::IsProxyRole});
+    QVector<int> timelineRoles{TimelineModel::IsProxyRole};
+    if (previousLabel != m_titleLabel) {
+        timelineRoles << TimelineModel::NameRole << Qt::DisplayRole;
+    }
+    updateTimelineClips(timelineRoles);
     if (!waitForTranscode) {
         checkProxy(rebuildProxy);
     }
@@ -830,9 +838,11 @@ std::unique_ptr<Mlt::Producer> ProjectClip::getThumbProducer(const QUuid &)
     }
     std::unique_ptr<Mlt::Producer> thumbProd;
     if (!m_thumbXml.isEmpty()) {
+        // A title edit may invalidate the stored XML while MLT reads it.
+        const QByteArray xml = m_thumbXml;
         m_thumbMutex.unlock();
         QReadLocker lock(&pCore->xmlMutex);
-        thumbProd.reset(new Mlt::Producer(pCore->thumbProfile(), "xml-string", m_thumbXml.constData()));
+        thumbProd.reset(new Mlt::Producer(pCore->thumbProfile(), "xml-string", xml.constData()));
         return thumbProd;
     }
     if (KdenliveSettings::gpu_accel()) {
@@ -1719,12 +1729,17 @@ double ProjectClip::getOriginalFps() const
 
 void ProjectClip::setProperties(const QMap<QString, QString> &properties, bool refreshPanel)
 {
-    qDebug() << "// SETTING CLIP PROPERTIES: " << properties;
     QMapIterator<QString, QString> i(properties);
     QMap<QString, QString> passProperties;
     bool refreshAnalysis = false;
     bool reload = false;
     bool refreshOnly = true;
+    const bool titleChanged = (m_clipType == ClipType::Text || m_clipType == ClipType::TextTemplate) &&
+                              (properties.contains(QStringLiteral("xmldata")) || properties.contains(QStringLiteral("templatetext")));
+    if (titleChanged) {
+        // Invalidate with the old hash before replacing the content.
+        ThumbnailCache::get()->invalidateThumbsForClip(m_binId);
+    }
     if (properties.contains(QStringLiteral("templatetext"))) {
         m_description = properties.value(QStringLiteral("templatetext"));
         if (auto ptr = m_model.lock())
@@ -1764,7 +1779,6 @@ void ProjectClip::setProperties(const QMap<QString, QString> &properties, bool r
         m_masterProducer->lock();
         m_masterProducer->set("force_reload", 1);
         m_masterProducer->unlock();
-        ThumbnailCache::get()->invalidateThumbsForClip(m_binId);
         reload = true;
         refreshOnly = true;
         updateRoles << TimelineModel::ResourceRole;
@@ -1834,6 +1848,12 @@ void ProjectClip::setProperties(const QMap<QString, QString> &properties, bool r
             }
         }
     }
+    if (titleChanged) {
+        // A thumbnail-only refresh does not replace the producer. Publish
+        // the new hash now so an immediate save or copy sees the edited title.
+        getFileHash();
+        updateTitleLabel();
+    }
     if (!reload && (properties.contains(QStringLiteral("xmldata")) || !passProperties.isEmpty())) {
         reload = true;
         updateRoles << TimelineModel::ResourceRole;
@@ -1874,11 +1894,13 @@ void ProjectClip::setProperties(const QMap<QString, QString> &properties, bool r
             m_name = updatedName;
         }
         refreshPanel = true;
+    }
+    if (titleChanged || properties.contains(QStringLiteral("kdenlive:clipname"))) {
         if (auto ptr = m_model.lock()) {
             std::static_pointer_cast<ProjectItemModel>(ptr)->onItemUpdated(std::static_pointer_cast<ProjectClip>(shared_from_this()),
                                                                            {AbstractProjectItem::DataName});
         }
-        refreshRoles << TimelineModel::NameRole;
+        refreshRoles << TimelineModel::NameRole << Qt::DisplayRole;
     }
     if (properties.contains(QStringLiteral("kdenlive:description"))) {
         m_description = properties.value(QStringLiteral("kdenlive:description"));
@@ -1888,8 +1910,9 @@ void ProjectClip::setProperties(const QMap<QString, QString> &properties, bool r
                                                                            {AbstractProjectItem::DataDescription});
         }
     }
-    // update timeline clips
-    if (!reload) {
+    // Metadata changes also apply when the same command reloads the producer.
+    // A full reload can return before the resource update below.
+    if (!reload || !refreshRoles.isEmpty()) {
         updateTimelineClips(refreshRoles);
     }
     bool audioStreamChanged = properties.contains(QStringLiteral("audio_index")) || properties.contains(QStringLiteral("astream"));
@@ -1901,11 +1924,16 @@ void ProjectClip::setProperties(const QMap<QString, QString> &properties, bool r
             setProducerProperty(QStringLiteral("_overwriteproxy"), 1);
             ProxyTask::start(oid, this);
         } else {
-            if (pCore->window()) {
-                // Disable undo / redo while a clip is loading, else we could attempt operations on a clip not completely loaded
+            if (!refreshOnly && pCore->window()) {
+                // Only a producer replacement re-enables Undo when loading
+                // finishes. A thumbnail refresh leaves the producer usable.
                 QMetaObject::invokeMethod(pCore->window(), "enableUndo", Qt::QueuedConnection, Q_ARG(bool, false));
             }
             reloadProducer(refreshOnly, properties.contains(QStringLiteral("kdenlive:proxy")));
+            // reloadProducer already notified the timeline about the new thumbnail UUID.
+            if (refreshOnly) {
+                updateRoles.removeAll(TimelineModel::ResourceRole);
+            }
             if (!refreshOnly) {
                 return;
             }
@@ -2027,6 +2055,29 @@ bool ProjectClip::matches(const QString &condition)
     return true;
 }
 
+void ProjectClip::updateTitleLabel()
+{
+    m_titleLabel.clear();
+    if (m_clipType != ClipType::Text && m_clipType != ClipType::TextTemplate) {
+        return;
+    }
+    // Parse once on load or edit. QML asks for the name of every instance
+    // repeatedly, and reading XML in the model's data() path stalls scrolling.
+    const auto xml = getProducerProperty(QStringLiteral("xmldata"));
+    QDomDocument title;
+    if (!xml.isEmpty()) {
+        title.setContent(xml);
+    } else if (m_path.endsWith(QLatin1String(".kdenlivetitle"), Qt::CaseInsensitive)) {
+        Xml::docContentFromFile(title, m_path, false);
+    }
+    m_titleLabel = TitleDocument::titleLabel(title, getProducerProperty(QStringLiteral("templatetext")));
+}
+
+QString ProjectClip::timelineName()
+{
+    return m_titleLabel.isEmpty() ? clipName() : m_titleLabel;
+}
+
 QString ProjectClip::clipName()
 {
     if (m_name.isEmpty()) {
@@ -2112,7 +2163,10 @@ int ProjectClip::audioChannels(int stream) const
 void ProjectClip::discardVideoThumbs()
 {
     m_uuid = QUuid::createUuid();
-    m_thumbXml.clear();
+    {
+        QMutexLocker lock(&m_thumbMutex);
+        m_thumbXml.clear();
+    }
     ThumbnailCache::get()->invalidateThumbsForClip(m_binId);
 }
 
@@ -3142,37 +3196,38 @@ void ProjectClip::updateDescription()
     }
 }
 
+std::optional<ProjectClip::Thumbnail> ProjectClip::loadThumbnail(int position, const QUuid &sequence, const std::function<bool()> &cancelled)
+{
+    const auto type = clipType();
+    // A large still can take longer to decode than getThumbProducer's lock
+    // timeout. Only workers for this still wait, then reuse the first result.
+    const QMutexLocker lock(type == ClipType::Image ? &m_stillThumbnailMutex : nullptr);
+    if (cancelled && cancelled()) {
+        return std::nullopt;
+    }
+    const auto hash = hashForThumbs();
+    auto image = ThumbnailCache::get()->getThumbnail(hash, m_binId, position);
+    if (!image.isNull()) {
+        return Thumbnail{image, hash, true};
+    }
+    auto producer = getThumbProducer(sequence);
+    if (!producer || !producer->is_valid() || (cancelled && cancelled())) {
+        return std::nullopt;
+    }
+    image = KThumb::renderThumbnail(std::move(producer), type, position);
+    if ((cancelled && cancelled()) || hashForThumbs() != hash) {
+        return std::nullopt;
+    }
+    if (!image.isNull()) {
+        ThumbnailCache::get()->storeThumbnail(m_binId, position, image, false, hash);
+    }
+    return Thumbnail{image, hash, false};
+}
+
 QImage ProjectClip::fetchPixmap(int framePosition)
 {
-    if (ThumbnailCache::get()->hasThumbnail(m_binId, framePosition)) {
-        return ThumbnailCache::get()->getThumbnail(m_binId, framePosition);
-    }
-    qDebug() << "::: FETCH THB 1";
-    std::unique_ptr<Mlt::Producer> prod = getThumbProducer();
-    int imageHeight = pCore->thumbProfile().height();
-    int imageWidth = pCore->thumbProfile().width();
-    if (prod && prod->is_valid()) {
-        if (clipType() != ClipType::Timeline && clipType() != ClipType::Playlist) {
-            Mlt::Profile *prodProfile = &pCore->thumbProfile();
-            Mlt::Filter scaler(*prodProfile, "swscale");
-            Mlt::Filter padder(*prodProfile, "resize");
-            Mlt::Filter converter(*prodProfile, "avcolor_space");
-            prod->attach(scaler);
-            prod->attach(padder);
-            prod->attach(converter);
-        }
-        prod->seek(framePosition);
-        std::unique_ptr<Mlt::Frame> frame(prod->get_frame());
-        if (frame == nullptr || !frame->is_valid()) {
-            return QImage();
-        }
-        frame->set("consumer.deinterlacer", "onefield");
-        frame->set("consumer.top_field_first", -1);
-        frame->set("consumer.rescale", "nearest");
-        int fullWidth = qRound(imageHeight * pCore->getCurrentDar());
-        return KThumb::getFrame(frame.get(), imageWidth, imageHeight, fullWidth);
-    }
-    return QImage();
+    const auto thumb = loadThumbnail(framePosition);
+    return thumb ? thumb->image : QImage();
 }
 
 const QString ProjectClip::getSequenceResource()

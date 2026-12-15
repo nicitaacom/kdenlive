@@ -682,7 +682,8 @@ private:
     /** @brief Paste effect on a list of clips. */
     bool doPasteEffect(std::vector<QString> ids, const QStringList &effectData);
 
-    QString generateDuplicateName(const QString &originalName, const QList<std::shared_ptr<AbstractProjectItem>> &existingItems);
+    bool handleTitleKey(QKeyEvent &key);
+    QString generateDuplicateName(const QString &originalName, const std::shared_ptr<AbstractProjectItem> &parentFolder);
 
 Q_SIGNALS:
     void itemUpdated(std::shared_ptr<AbstractProjectItem>);

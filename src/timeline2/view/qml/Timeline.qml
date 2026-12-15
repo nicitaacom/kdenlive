@@ -652,17 +652,32 @@ Rectangle {
         }
     }
 
-    onViewActiveTrackChanged: {
-        if (root.timeline.activeTrack === -1 || scrollView.height <= 0) {
+    onViewActiveTrackChanged: ensureTrackVisible(root.timeline.activeTrack)
+
+    function revealPaste(trackId, position) {
+        ensureTrackVisible(trackId)
+        const x = position * root.timeScale
+        const available = scrollView.width
+        if (x < scrollView.contentX || x > scrollView.contentX + available - Math.min(160, available / 3)) {
+            const limit = Math.max(0, scrollView.contentWidth - available)
+            scrollView.contentX = Math.max(0, Math.min(limit, x - available / 4))
+        }
+    }
+
+    function ensureTrackVisible(trackId) {
+        if (trackId === -1 || scrollView.height <= 0) {
             return
         }
 
-        if (root.controller.isSubtitleTrack(root.timeline.activeTrack)) {
+        if (root.controller.isSubtitleTrack(trackId)) {
             // subtitle track
             scrollView.contentY = 0
             return
         }
-        var tk = Logic.getTrackById(root.timeline.activeTrack)
+        var tk = Logic.getTrackById(trackId)
+        if (!tk) {
+            return
+        }
         if (tk.y + subtitleTrack.height < scrollView.contentY) {
             scrollView.contentY = Math.max(0, tk.y + subtitleTrack.height)
         } else if (tk.y + tk.height + subtitleTrack.height > scrollView.contentY + scrollView.height) {

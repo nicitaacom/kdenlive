@@ -189,8 +189,8 @@ public:
 
     /** @brief Show current tool key combination in status bar */
     void showToolMessage();
-    /** @brief Show immediate project save state in the status bar. */
-    void showSaveStatus(const QString &text, MessageType type, int timeoutMS = -1);
+    /** @brief Replace the last action's feedback without interrupting jobs or errors. */
+    void showActionStatus(const QString &text, MessageType type, int timeoutMS = -1);
     /** @brief Show the widget's default key binding message */
     void setWidgetKeyBinding(const QString &text = QString());
     /** @brief Show a key binding in status bar */

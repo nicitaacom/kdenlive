@@ -32,6 +32,7 @@ set(KdenliveTest_SOURCES
     sequencetest.cpp
     snaptest.cpp
     spacertest.cpp
+    statusbartest.cpp
     subtitlestest.cpp
     timelinepreviewtest.cpp
     timewarptest.cpp

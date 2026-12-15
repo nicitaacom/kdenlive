@@ -50,6 +50,18 @@ StatusBarMessageLabel::StatusBarMessageLabel(QWidget *parent)
     m_label = new QLabel(this);
     m_label->setAlignment(Qt::AlignLeft | Qt::AlignVCenter);
     m_label->setFont(QFontDatabase::systemFont(QFontDatabase::SmallestReadableFont));
+    m_label->setMinimumWidth(0);
+    m_actionIcon = new QLabel(this);
+    m_actionIcon->setAlignment(Qt::AlignCenter);
+    m_actionText = new QLabel(this);
+    m_actionText->setFont(m_label->font());
+    m_actionText->setTextFormat(Qt::PlainText);
+    m_actionText->setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Preferred);
+    m_actionTimer.setSingleShot(true);
+    connect(&m_actionTimer, &QTimer::timeout, m_actionIcon, &QWidget::hide);
+    connect(&m_actionTimer, &QTimer::timeout, m_actionText, &QWidget::hide);
+    m_actionIcon->hide();
+    m_actionText->hide();
     m_keyMap = new QLabel(this);
     m_keyMap->setAlignment(Qt::AlignLeft | Qt::AlignVCenter);
     m_keyMap->setFont(QFontDatabase::systemFont(QFontDatabase::SmallestReadableFont));
@@ -63,6 +75,8 @@ StatusBarMessageLabel::StatusBarMessageLabel(QWidget *parent)
     lay2->addWidget(m_pixmap);
     lay2->addWidget(m_label);
     lay2->addWidget(m_progress);
+    lay2->addWidget(m_actionIcon);
+    lay2->addWidget(m_actionText);
     lay->addWidget(m_container);
     setLayout(lay);
     m_progress->setVisible(false);
@@ -124,24 +138,17 @@ void StatusBarMessageLabel::setProgressMessage(const QString &text, MessageType 
 
 void StatusBarMessageLabel::showImmediateMessage(const QString &text, MessageType type, int timeoutMS)
 {
-    m_queueSemaphore.acquire();
-    m_queueTimer.stop();
-    m_messageQueue.clear();
-    m_currentMessage = StatusBarMessageItem(text, type, timeoutMS);
-    m_progressCanBeAborted = false;
-    m_progress->setVisible(false);
-    m_label->setText(text);
-
+    // A burst of pastes or saves should show only the latest result.
+    // Keep progress, its cancel button and unconfirmed errors intact.
+    m_actionTimer.stop();
+    m_actionText->setText(text);
     const char *iconName = type == OperationCompletedMessage ? "dialog-ok" : type == ErrorMessage ? "dialog-warning" : "chronometer";
-    m_pixmap->setPixmap(QIcon::fromTheme(QString::fromLatin1(iconName)).pixmap(style()->pixelMetric(QStyle::PM_SmallIconSize)));
-    m_pixmap->setCursor(Qt::ArrowCursor);
-    m_pixmap->setVisible(true);
-
+    m_actionIcon->setPixmap(QIcon::fromTheme(QString::fromLatin1(iconName)).pixmap(style()->pixelMetric(QStyle::PM_SmallIconSize)));
+    m_actionIcon->show();
+    m_actionText->show();
     if (timeoutMS >= 0) {
-        m_messageQueue.push_back(StatusBarMessageItem());
-        m_queueTimer.start(timeoutMS);
+        m_actionTimer.start(timeoutMS);
     }
-    m_queueSemaphore.release();
 }
 
 void StatusBarMessageLabel::setSelectionMessage(const QString &text)

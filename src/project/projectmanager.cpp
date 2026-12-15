@@ -61,9 +61,10 @@ SPDX-License-Identifier: GPL-3.0-only OR LicenseRef-KDE-Accepted-GPL
 #include <QLocale>
 #include <QMimeDatabase>
 #include <QMimeType>
+#include <QPointer>
 #include <QProgressDialog>
 #include <QSaveFile>
-#include <QThread>
+#include <QScopeGuard>
 #include <QTimeZone>
 #include <QUndoGroup>
 
@@ -74,6 +75,26 @@ static QString getProjectNameFilters(bool ark = true)
         filter.append(";;" + i18n("Archived Project") + QStringLiteral(" (*.tar.gz *.zip)"));
     }
     return filter;
+}
+
+// Saving and opening sequences temporarily change the live timeline. A
+// failed save, Save Copy or an early return must not cancel recovery.
+static auto pauseAutoSave(QTimer &timer, KdenliveDoc *project)
+{
+    timer.stop();
+    return qScopeGuard([&timer, doc = QPointer<KdenliveDoc>(project)] {
+        if (doc && !doc->closing && !pCore->closing && doc->isModified() && KdenliveSettings::crashrecovery() && !timer.isActive()) {
+            timer.start();
+        }
+    });
+}
+
+static QString updateScenePaths(QString scene, const QMap<QString, QString> &replacements)
+{
+    for (auto it = replacements.cbegin(); it != replacements.cend(); ++it) {
+        scene.replace(it.key(), it.value());
+    }
+    return scene;
 }
 
 ProjectManager::ProjectManager(QObject *parent)
@@ -422,9 +443,7 @@ bool ProjectManager::closeCurrentDocument(bool saveChanges, bool quit)
     if (guiConstructed && pCore->window()->hasRunningTask()) {
         return false;
     }
-    // Disable autosave
-    m_autoSaveTimer.stop();
-    m_autoSaveChangeCount = 0;
+    // Keep recovery active until the user actually agrees to close.
     if ((m_project != nullptr) && m_project->isModified() && saveChanges && !m_project->loading) {
         QString message;
         if (m_project->url().isEmpty()) {
@@ -442,7 +461,6 @@ bool ProjectManager::closeCurrentDocument(bool saveChanges, bool quit)
             break;
         case KMessageBox::Cancel:
             return false;
-            break;
         default:
             break;
         }
@@ -457,6 +475,8 @@ bool ProjectManager::closeCurrentDocument(bool saveChanges, bool quit)
         }
         pCore->closing = true;
     }
+    m_autoSaveTimer.stop();
+    m_autoSaveChangeCount = 0;
     if (m_project) {
         m_project->closing = true;
     }
@@ -519,14 +539,9 @@ bool ProjectManager::closeCurrentDocument(bool saveChanges, bool quit)
 bool ProjectManager::saveFileAs(const QString &outputFileName, bool saveOverExistingFile, bool saveACopy)
 {
     if (pCore->window() && !qApp->isSavingSession()) {
-        pCore->window()->showSaveStatus(i18n("saving..."), ProcessingJobMessage);
-        // Saving is synchronous on the GUI thread; hold the painted loading
-        // state briefly so a quick Ctrl+S still gives visible feedback.
-        QThread::msleep(100);
+        pCore->window()->showActionStatus(i18n("Saving…"), ProcessingJobMessage);
     }
-    // Disable autosave while saving
-    m_autoSaveTimer.stop();
-    m_autoSaveChangeCount = 0;
+    const auto resumeAutoSave = pauseAutoSave(m_autoSaveTimer, m_project);
     pCore->monitorManager()->pauseActiveMonitor();
     QString oldProjectFolder =
         m_project->url().isEmpty() ? QString() : QFileInfo(m_project->url().toLocalFile()).absolutePath() + QStringLiteral("/cachefiles");
@@ -546,20 +561,13 @@ bool ProjectManager::saveFileAs(const QString &outputFileName, bool saveOverExis
     QString saveFolder = QFileInfo(outputFileName).absolutePath();
     m_project->updateWorkFilesBeforeSave(outputFileName);
     checkProjectIntegrity();
-    QString scene = projectSceneList(saveFolder).first;
-    if (!m_replacementPattern.isEmpty()) {
-        QMapIterator<QString, QString> i(m_replacementPattern);
-        while (i.hasNext()) {
-            i.next();
-            scene.replace(i.key(), i.value());
-        }
-    }
+    const auto scene = updateScenePaths(projectSceneList(saveFolder).first, m_replacementPattern);
     m_project->updateWorkFilesAfterSave();
     if (!m_project->saveSceneList(outputFileName, scene, saveOverExistingFile)) {
         if (pCore->window() && !qApp->isSavingSession()) {
-            pCore->window()->showSaveStatus(i18n("Save failed"), ErrorMessage, 1000);
+            pCore->window()->showActionStatus(i18n("Save failed"), ErrorMessage, 4000);
         }
-        KNotification::event(QStringLiteral("ErrorMessage"), i18n("Saving project file <br><b>%1</B> failed", outputFileName), QPixmap());
+        KNotification::event(QStringLiteral("ErrorMessage"), i18n("Could not save project to %1", outputFileName), QPixmap());
         return false;
     }
     QUrl url = QUrl::fromLocalFile(outputFileName);
@@ -567,7 +575,7 @@ bool ProjectManager::saveFileAs(const QString &outputFileName, bool saveOverExis
     std::unordered_map<QString, std::vector<int>> thumbKeys = pCore->window()->getCurrentTimeline()->controller()->getThumbKeys();
     pCore->projectItemModel()->updateCacheThumbnail(thumbKeys);
     // Remove duplicates
-    for (auto p : thumbKeys) {
+    for (auto &p : thumbKeys) {
         std::sort(p.second.begin(), p.second.end());
         auto last = std::unique(p.second.begin(), p.second.end());
         p.second.erase(last, p.second.end());
@@ -575,6 +583,8 @@ bool ProjectManager::saveFileAs(const QString &outputFileName, bool saveOverExis
     ThumbnailCache::get()->saveCachedThumbs(thumbKeys);
     pCore->bin()->saveSequenceAudioThumb();
     if (!saveACopy) {
+        m_autoSaveChangeCount = 0;
+        m_lastSave.start();
         m_project->setUrl(url);
         // setting up autosave file in ~/.kde/data/stalefiles/kdenlive/
         // saved under file name
@@ -595,7 +605,8 @@ bool ProjectManager::saveFileAs(const QString &outputFileName, bool saveOverExis
     }
     KNotification::event(QStringLiteral("SaveSuccess"), i18n("Saving successful"), QPixmap());
     if (pCore->window() && !qApp->isSavingSession()) {
-        pCore->window()->showSaveStatus(i18n("saved"), OperationCompletedMessage, 1000);
+        // Keep feedback visible on the status bar without blocking the next edit.
+        pCore->window()->showActionStatus(saveACopy ? i18n("Copy saved") : i18n("Saved"), OperationCompletedMessage, 1500);
     }
 
     m_recentFilesAction->addUrl(url);
@@ -667,16 +678,20 @@ bool ProjectManager::saveFileAs(bool saveACopy)
         return false;
     }
 
-    QString outputFile = fd.selectedFiles().constFirst();
-
+    const QString outputFile = fd.selectedFiles().constFirst();
+    if (!saveFileAs(outputFile, false, saveACopy)) {
+        return false;
+    }
+    // Only associate the cache with a project that was actually written.
     bool ok;
     QDir cacheDir = m_project->getCacheDir(CacheBase, &ok);
     if (ok) {
         QFile file(cacheDir.absoluteFilePath(QString::fromLatin1(QUrl::toPercentEncoding(QStringLiteral(".") + outputFile))));
-        file.open(QIODevice::ReadWrite | QIODevice::Text);
-        file.close();
+        if (!file.open(QIODevice::ReadWrite | QIODevice::Text)) {
+            qCWarning(KDENLIVE_LOG) << "Cannot mark project cache:" << file.errorString();
+        }
     }
-    return saveFileAs(outputFile, false, saveACopy);
+    return true;
 }
 
 bool ProjectManager::saveFile()
@@ -690,7 +705,9 @@ bool ProjectManager::saveFile()
         return saveFileAs();
     }
     bool result = saveFileAs(m_project->url().toLocalFile());
-    m_project->m_autosave->resize(0);
+    if (result && m_project->m_autosave) {
+        m_project->m_autosave->resize(0);
+    }
     return result;
 }
 
@@ -1317,7 +1334,7 @@ void ProjectManager::updateAutoSaveTimer()
 
 void ProjectManager::slotAutoSave()
 {
-    if (m_project->loading || m_project->closing) {
+    if (!m_project || m_project->loading || m_project->closing) {
         // Dont start autosave if the project is still loading
         return;
     }
@@ -1330,14 +1347,7 @@ void ProjectManager::slotAutoSave()
     m_lastSave.invalidate();
     prepareSave();
     QString saveFolder = m_project->url().adjusted(QUrl::RemoveFilename | QUrl::StripTrailingSlash).toLocalFile();
-    QString scene = projectSceneList(saveFolder).first;
-    if (!m_replacementPattern.isEmpty()) {
-        QMapIterator<QString, QString> i(m_replacementPattern);
-        while (i.hasNext()) {
-            i.next();
-            scene.replace(i.key(), i.value());
-        }
-    }
+    const auto scene = updateScenePaths(projectSceneList(saveFolder).first, m_replacementPattern);
     if (!scene.contains(QLatin1String("<track "))) {
         // In some unexplained cases, the MLT playlist is corrupted and all tracks are deleted. Don't save in that case.
         pCore->displayMessage(i18n("Project was corrupted, cannot backup. Please close and reopen your project file to recover last backup"), ErrorMessage);
@@ -1891,14 +1901,7 @@ void ProjectManager::saveWithUpdatedProfile(const QString &updatedProfile)
             return;
         }
         prepareSave();
-        QString scene = projectSceneList(saveFolder).first;
-        if (!m_replacementPattern.isEmpty()) {
-            QMapIterator<QString, QString> i(m_replacementPattern);
-            while (i.hasNext()) {
-                i.next();
-                scene.replace(i.key(), i.value());
-            }
-        }
+        const auto scene = updateScenePaths(projectSceneList(saveFolder).first, m_replacementPattern);
         tmpFile.write(scene.toUtf8());
         if (tmpFile.error() != QFile::NoError) {
             tmpFile.close();
@@ -2085,10 +2088,9 @@ bool ProjectManager::openTimeline(const QString &id, int ix, const QUuid &uuid, 
         existingModel = m_project->getTimeline(uuid, true);
     }
 
-    // Disable autosave while creating timelines
-    m_autoSaveTimer.stop();
+    const auto resumeAutoSave = pauseAutoSave(m_autoSaveTimer, m_project);
     std::shared_ptr<ProjectClip> clip = pCore->projectItemModel()->getClipByBinID(id);
-    if (clip->clipStatus() == FileStatus::StatusMissing) {
+    if (!clip || clip->clipStatus() == FileStatus::StatusMissing) {
         return false;
     }
     std::unique_ptr<Mlt::Producer> xmlProd = nullptr;
@@ -2109,9 +2111,6 @@ bool ProjectManager::openTimeline(const QString &id, int ix, const QUuid &uuid, 
         if (xmlProd == nullptr || !xmlProd->is_valid()) {
             qDebug() << "::: LOADING EXTRA TIMELINE ERROR\n\nXXXXXXXXXXXXXXXXXXXXXXX";
             Q_EMIT pCore->displayBinMessage(i18n("Cannot create a timeline from this clip:\n%1", clip->url()), KMessageWidget::Information);
-            if (m_project->isModified() && KdenliveSettings::crashrecovery()) {
-                m_autoSaveTimer.start();
-            }
             return false;
         }
     }
@@ -2206,9 +2205,6 @@ bool ProjectManager::openTimeline(const QString &id, int ix, const QUuid &uuid, 
             // if (!constructTimelineFromMelt(timelineModel, *tractor.get(), m_progressDialog, m_project->modifiedDecimalPoint(), chunks, dirty)) {
             //  TODO: act on project load failure
             qDebug() << "// Project failed to load!!";
-            if (m_project->isModified() && KdenliveSettings::crashrecovery()) {
-                m_autoSaveTimer.start();
-            }
             return false;
         }
         qDebug() << "::: SEQUENCE LOADED WITH TRACKS: " << timelineModel->tractor()->count() << "\nZZZZZZZZZZZZ";
@@ -2256,9 +2252,6 @@ bool ProjectManager::openTimeline(const QString &id, int ix, const QUuid &uuid, 
     }
     pCore->window()->raiseTimeline(timeline->getUuid());
     pCore->bin()->updateTargets();
-    if (m_project->isModified() && KdenliveSettings::crashrecovery()) {
-        m_autoSaveTimer.start();
-    }
     return true;
 }
 

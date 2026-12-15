@@ -100,6 +100,9 @@ private:
     QLabel *m_selectionLabel;
     QLabel *m_pixmap;
     QLabel *m_label;
+    QLabel *m_actionIcon;
+    QLabel *m_actionText;
+    QTimer m_actionTimer;
     QLabel *m_keyMap;
     QString m_keymapText;
     QString m_tooltipText;

@@ -559,10 +559,7 @@ void MainWindow::init()
     m_undoView->setContextMenuPolicy(Qt::ActionsContextMenu);
     m_undoViewDock = addDock(i18n("Undo History"), QStringLiteral("undo_history"), m_undoView, KDDockWidgets::Location_None, m_projectBinDock);
 
-    connect(m_commandStack, &QUndoGroup::cleanChanged, [this, cleanHistory](bool isClean) {
-        m_saveAction->setDisabled(isClean);
-        cleanHistory->setDisabled(isClean);
-    });
+    connect(m_commandStack, &QUndoGroup::cleanChanged, cleanHistory, &QAction::setDisabled);
 
     // Switch title bars
     auto switchAction = new QAction(i18n("Show Title Bars"), this);
@@ -651,7 +648,7 @@ void MainWindow::init()
     m_mixerDock->close();
     m_projectBinDock->setAsCurrentTab();
 
-    bool firstRun = readOptions();
+    readOptions();
     if (KdenliveSettings::lastCacheCheck().isNull()) {
         // Define a date for first check
         KdenliveSettings::setLastCacheCheck(QDateTime::currentDateTime());
@@ -2616,7 +2613,20 @@ void MainWindow::setupActions()
         if (timeline) AudioVisualizer::VisualizerDialog::open(timeline->controller()->getModel(), timeline->controller()->getMainSelectedClip(), this);
     });
 
-    m_saveAction = KStandardAction::save(pCore->projectManager(), SLOT(saveFile()), actionCollection());
+    m_saveAction = KStandardAction::save(this, [this] {
+        const auto *project = pCore->currentDoc();
+        if (!project) {
+            return;
+        }
+        // A second Ctrl+S should also give feedback, without pausing playback
+        // or rewriting an unchanged project. A missing file still needs saving.
+        if (!project->isModified() && m_commandStack->isClean() && QFileInfo(project->url().toLocalFile()).isFile()) {
+            showActionStatus(i18n("Already saved"), OperationCompletedMessage, 1500);
+            return;
+        }
+        pCore->projectManager()->saveFile();
+    }, actionCollection());
+    m_saveAction->setEnabled(false);
     m_saveAction->setIcon(QIcon::fromTheme(QStringLiteral("document-save")));
 
     QAction *const showMenuBarAction = KStandardAction::showMenubar(this, &MainWindow::showMenuBar, actionCollection());
@@ -3157,7 +3167,6 @@ void MainWindow::slotUpdateDocumentState(bool modified)
 {
     m_timelineTabs->updateWindowTitle();
     setWindowModified(modified);
-    m_saveAction->setEnabled(modified);
 }
 
 void MainWindow::connectDocument()
@@ -3195,7 +3204,7 @@ void MainWindow::connectDocument()
     m_commandStack->setActiveStack(project->commandStack().get());
     m_timelineTabs->updateWindowTitle();
     setWindowModified(project->isModified());
-    m_saveAction->setEnabled(project->isModified());
+    m_saveAction->setEnabled(true);
     m_normalEditTool->setChecked(true);
     connect(m_projectMonitor, &Monitor::durationChanged, this, &MainWindow::slotUpdateProjectDuration);
     connect(m_projectMonitor, &Monitor::zoneDurationChanged, this, &MainWindow::slotUpdateZoneDuration);
@@ -4257,11 +4266,15 @@ void MainWindow::slotSetTool(ToolType::ProjectTool tool)
     }
 }
 
-void MainWindow::showSaveStatus(const QString &text, MessageType type, int timeoutMS)
+void MainWindow::showActionStatus(const QString &text, MessageType type, int timeoutMS)
 {
     if (m_messageLabel) {
         m_messageLabel->showImmediateMessage(text, type, timeoutMS);
-        m_messageLabel->repaint();
+        // Synchronous saves block the next event loop turn. Let ordinary
+        // confirmations paint with the rest of the UI.
+        if (type == ProcessingJobMessage) {
+            m_messageLabel->repaint();
+        }
     }
 }
 

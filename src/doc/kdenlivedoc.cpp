@@ -52,6 +52,7 @@ SPDX-License-Identifier: GPL-3.0-only OR LicenseRef-KDE-Accepted-GPL
 #include <QJsonArray>
 #include <QJsonObject>
 #include <QSaveFile>
+#include <QTextStream>
 #include <QStandardPaths>
 #include <QUndoGroup>
 #include <QUndoStack>
@@ -649,7 +650,9 @@ QPair<int, int> KdenliveDoc::targetTracks(const QUuid &uuid) const
 QDomDocument KdenliveDoc::xmlSceneList(const QString &scene)
 {
     QDomDocument sceneList;
-    sceneList.setContent(scene);
+    if (!sceneList.setContent(scene)) {
+        return {};
+    }
     QDomElement mlt = sceneList.firstChildElement(QStringLiteral("mlt"));
     if (mlt.isNull() || !mlt.hasChildNodes()) {
         // scenelist is corrupted
@@ -671,57 +674,9 @@ QDomDocument KdenliveDoc::xmlSceneList(const QString &scene)
     QDomNodeList tracks = mlt.elementsByTagName(QStringLiteral("track"));
     if (tracks.isEmpty()) {
         // Something is very wrong, inform user.
-        qDebug() << " = = = =  = =  CORRUPTED DOC\n" << scene;
+        qCWarning(KDENLIVE_LOG) << "Cannot save a scene without tracks";
         return QDomDocument();
     }
-
-    QDomNodeList pls = mlt.elementsByTagName(QStringLiteral("playlist"));
-    QDomElement mainPlaylist;
-    for (int i = 0; i < pls.count(); ++i) {
-        if (pls.at(i).toElement().attribute(QStringLiteral("id")) == BinPlaylist::binPlaylistId) {
-            mainPlaylist = pls.at(i).toElement();
-            break;
-        }
-    }
-
-    // check if project contains custom effects to embed them in project file
-    QDomNodeList effects = mlt.elementsByTagName(QStringLiteral("filter"));
-    int maxEffects = effects.count();
-    QMap<QString, QString> effectIds;
-    for (int i = 0; i < maxEffects; ++i) {
-        QDomNode m = effects.at(i);
-        QDomNodeList params = m.childNodes();
-        QString id;
-        QString tag;
-        for (int j = 0; j < params.count(); ++j) {
-            QDomElement e = params.item(j).toElement();
-            if (e.attribute(QStringLiteral("name")) == QLatin1String("kdenlive_id")) {
-                id = e.firstChild().nodeValue();
-            }
-            if (e.attribute(QStringLiteral("name")) == QLatin1String("tag")) {
-                tag = e.firstChild().nodeValue();
-            }
-            if (!id.isEmpty() && !tag.isEmpty()) {
-                effectIds.insert(id, tag);
-            }
-        }
-    }
-    // TODO: find a way to process this before rendering MLT scenelist to xml
-    /*QDomDocument customeffects = initEffects::getUsedCustomEffects(effectIds);
-    if (!customeffects.documentElement().childNodes().isEmpty()) {
-        Xml::setXmlProperty(mainPlaylist, QStringLiteral("kdenlive:customeffects"), customeffects.toString());
-    }*/
-    // addedXml.appendChild(sceneList.importNode(customeffects.documentElement(), true));
-
-    // TODO: move metadata to previous step in saving process
-    QDomElement docmetadata = sceneList.createElement(QStringLiteral("documentmetadata"));
-    QMapIterator<QString, QString> j(m_documentMetadata);
-    while (j.hasNext()) {
-        j.next();
-        docmetadata.setAttribute(j.key(), j.value());
-    }
-    // addedXml.appendChild(docmetadata);
-
     return sceneList;
 }
 
@@ -773,14 +728,22 @@ bool KdenliveDoc::saveSceneList(const QString &path, const QString &scene, bool 
         return false;
     }
 
-    const QByteArray sceneData = sceneList.toString().toUtf8();
-
-    file.write(sceneData);
+    // Stream UTF-8 directly to the atomic save file. Large projects otherwise
+    // hold two extra full copies of the scene while the UI waits on the write.
+    {
+        QTextStream stream(&file);
+        stream.setEncoding(QStringConverter::Utf8);
+        sceneList.save(stream, 1);
+        stream.flush();
+        if (stream.status() != QTextStream::Ok) {
+            file.cancelWriting();
+        }
+    }
     if (!file.commit()) {
         KMessageBox::error(QApplication::activeWindow(), i18n("Cannot write to file %1", path));
         return false;
     }
-    (void)QtConcurrent::run(&KdenliveDoc::cleanupBackupFiles, this);
+    cleanupBackupFiles();
     QFileInfo info(path);
     QString fileName = info.completeBaseName();
     const QString timeStamp = info.lastModified().toString(QStringLiteral("yyyy-MM-dd-hh-mm"));
@@ -1469,9 +1432,15 @@ void KdenliveDoc::backupLastSavedVersion(const QString &path)
     }
 }
 
+static void cleanupProjectBackups(const QString &projectFile);
+
 void KdenliveDoc::cleanupBackupFiles()
 {
-    QDir backupFolder(QStandardPaths::writableLocation(QStandardPaths::AppDataLocation) + QStringLiteral("/.backup"));
+    // Take the project identity on the editor thread. Save As can change the
+    // URL and the user may close the document before the worker even starts.
+    if (url().isEmpty()) {
+        return;
+    }
     QString projectFile = url().fileName().section(QLatin1Char('.'), 0, -2);
     projectFile.append(QLatin1Char('-') + m_documentProperties.value(QStringLiteral("documentid")));
     projectFile.append(QStringLiteral("-??"));
@@ -1480,7 +1449,12 @@ void KdenliveDoc::cleanupBackupFiles()
     projectFile.append(QStringLiteral("-??"));
     projectFile.append(QStringLiteral("-??"));
     projectFile.append(QStringLiteral("-??.kdenlive"));
+    (void)QtConcurrent::run(cleanupProjectBackups, projectFile);
+}
 
+static void cleanupProjectBackups(const QString &projectFile)
+{
+    QDir backupFolder(QStandardPaths::writableLocation(QStandardPaths::AppDataLocation) + QStringLiteral("/.backup"));
     QStringList filter;
     filter << projectFile;
     backupFolder.setNameFilters(filter);

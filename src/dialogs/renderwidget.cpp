@@ -31,6 +31,7 @@
 #include <KColorUtils>
 #include <KGuiItem>
 #include <KIO/DesktopExecParser>
+#include <KIO/Global>
 #include <KIO/JobUiDelegateFactory>
 #include <KIO/OpenFileManagerWindowJob>
 #include <KIO/OpenUrlJob>
@@ -2530,11 +2531,9 @@ void RenderWidget::checkDriveSpace()
         sizePerFrame = 20000;
     }
 
-    KIO::filesize_t minimumSize = qMax(static_cast<KIO::filesize_t>(10000000), static_cast<KIO::filesize_t>(m_renderDuration * sizePerFrame));
+    KIO::filesize_t minimumSize = qMax<KIO::filesize_t>(10000000, static_cast<KIO::filesize_t>(qMax(0, m_renderDuration)) * sizePerFrame);
     qDebug() << "::::: ESTIMATED RENDER DURATION FOR: " << m_renderDuration << " = " << KIO::convertSize(minimumSize);
-    if (m_lastFreeSpace < 5 * minimumSize) {
-        m_freeSpaceStatus = SpaceLow;
-    } else if (m_lastFreeSpace < minimumSize) {
+    if (m_lastFreeSpace < minimumSize) {
         m_freeSpaceStatus = SpaceNone;
     } else {
         m_freeSpaceStatus = SpaceOk;
@@ -2563,10 +2562,7 @@ void RenderWidget::updateRenderInfoMessage()
             m_view.infoMessage->setText(i18n("Output location is not writable, please select another one"));
             break;
         case SpaceNone:
-            m_view.infoMessage->setText(i18n("Your disk is almost full, rendering might fail"));
-            break;
-        case SpaceLow:
-            m_view.infoMessage->setText(i18n("Your disk space is limited (%1)", KIO::convertSize(m_lastFreeSpace)));
+            m_view.infoMessage->setText(i18n("Available disk space (%1) may be insufficient for the estimated render size", KIO::convertSize(m_lastFreeSpace)));
             break;
         default:
             break;
@@ -2655,11 +2651,8 @@ void RenderWidget::showRenderDuration(int projectLength)
     }
 
     if (m_freeSpaceStatus != SpaceNotWritable) {
-        KIO::filesize_t minimumSize = qMax(static_cast<KIO::filesize_t>(0), static_cast<KIO::filesize_t>(m_renderDuration * 60000));
-        if (5 * minimumSize > m_lastFreeSpace || m_freeSpaceStatus != SpaceOk) {
-            // Space is limited, inform user
-            m_lowSpaceTimer.start();
-        }
+        // Recheck after every range change, including when a previous warning clears.
+        m_lowSpaceTimer.start();
     }
     updateRenderInfoMessage();
 }

@@ -219,6 +219,9 @@ private:
     QTimer m_memCheckTimer;
 
     Purpose::Menu *m_shareMenu;
+    QString m_shareFilePath;
+    bool chooseEmailWebsite();
+    void shareByEmailWebsite(const QString &filePath);
     void parseProfiles(const QString &selectedProfile = QString());
     QUrl filenameWithExtension(QUrl url, const QString &extension);
     /** @brief Check if a job needs to be started. */

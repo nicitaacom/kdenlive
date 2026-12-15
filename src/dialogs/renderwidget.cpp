@@ -48,6 +48,7 @@
 #include <QDBusConnectionInterface>
 #endif
 #include <QDesktopServices>
+#include <QClipboard>
 #include <QDir>
 #include <QDomDocument>
 #include <QFileIconProvider>
@@ -619,9 +620,26 @@ RenderWidget::RenderWidget(bool enableProxy, QWidget *parent)
     m_view.shutdown->setEnabled(false);
 #endif
 
-    m_shareMenu = new Purpose::Menu();
-    m_view.shareButton->setMenu(m_shareMenu);
+    auto *shareOptions = new QMenu(m_view.shareButton);
+    auto *webmailAction = shareOptions->addAction(QIcon::fromTheme(QStringLiteral("mail-message-new")), i18n("Email Using a Website…"));
+    connect(webmailAction, &QAction::triggered, this, [this]() {
+        auto *current = static_cast<RenderJobItem *>(m_view.running_jobs->currentItem());
+        if (current && current->status() == FINISHEDJOB) {
+            shareByEmailWebsite(current->data(1, Qt::DisplayRole).toString());
+        }
+    });
+    auto *configureWebmail = shareOptions->addAction(i18n("Set Email Website…"));
+    connect(configureWebmail, &QAction::triggered, this, [this]() { chooseEmailWebsite(); });
+    shareOptions->addSeparator();
+    m_shareMenu = new Purpose::Menu(shareOptions);
+    m_shareMenu->setTitle(i18n("Other Sharing Options"));
+    shareOptions->addMenu(m_shareMenu);
+    m_view.shareButton->setMenu(shareOptions);
     m_view.shareButton->setIcon(QIcon::fromTheme(QStringLiteral("document-share")));
+    connect(m_shareMenu, &Purpose::Menu::aboutToShare, this, [this]() {
+        auto *current = static_cast<RenderJobItem *>(m_view.running_jobs->currentItem());
+        m_shareFilePath = current ? current->data(1, Qt::DisplayRole).toString() : QString();
+    });
     connect(m_shareMenu, &Purpose::Menu::finished, this, &RenderWidget::slotShareActionFinished);
 
     // Search
@@ -668,7 +686,16 @@ void RenderWidget::slotShareActionFinished(const QJsonObject &output, int error,
 {
     m_view.jobInfo->hide();
     if (error) {
-        KMessageBox::error(this, i18n("There was a problem sharing the document: %1", message), i18n("Share"));
+        if (error == KIO::ERR_USER_CANCELED) {
+            return;
+        }
+        if (!m_shareFilePath.isEmpty() &&
+            KMessageBox::questionTwoActions(this, i18n("There was a problem sharing the document: %1\n\nYou can instead open an email website and attach the file there.", message),
+                                            i18n("Share"), KGuiItem(i18n("Use Email Website…")), KStandardGuiItem::close()) == KMessageBox::PrimaryAction) {
+            shareByEmailWebsite(m_shareFilePath);
+        } else if (m_shareFilePath.isEmpty()) {
+            KMessageBox::error(this, i18n("There was a problem sharing the document: %1", message), i18n("Share"));
+        }
     } else {
         const QString url = output["url"].toString();
         if (url.isEmpty()) {
@@ -679,6 +706,74 @@ void RenderWidget::slotShareActionFinished(const QJsonObject &output, int error,
             KMessageBox::information(this, i18n("You can find the shared document at: <a href=\"%1\">%1</a>", url), i18n("Share"), QString(),
                                      KMessageBox::Notify | KMessageBox::AllowLink);
         }
+    }
+}
+
+bool RenderWidget::chooseEmailWebsite()
+{
+    KConfigGroup config(KSharedConfig::openConfig(), "RenderWidget");
+    const QStringList labels{i18n("Gmail"), i18n("Outlook.com"), i18n("Yahoo Mail"), i18n("Other website…")};
+    const QStringList urls{QStringLiteral("https://mail.google.com/mail/?view=cm&fs=1"),
+                           QStringLiteral("https://outlook.live.com/mail/0/deeplink/compose"),
+                           QStringLiteral("https://compose.mail.yahoo.com/")};
+    const QString existing = config.readEntry("emailWebsite", QString());
+    const int existingIndex = urls.indexOf(existing);
+    bool ok = false;
+    const QString selected = QInputDialog::getItem(this, i18n("Set Email Website"), i18n("Choose the email website to use for sharing:"), labels,
+                                                   existingIndex < 0 ? (existing.isEmpty() ? 0 : 3) : existingIndex, false, &ok);
+    if (!ok) {
+        return false;
+    }
+    const int index = labels.indexOf(selected);
+    QString website;
+    if (index >= 0 && index < urls.size()) {
+        website = urls.at(index);
+    } else {
+        QString value = existingIndex < 0 ? existing : QString();
+        while (true) {
+            value = QInputDialog::getText(this, i18n("Set Email Website"), i18n("Enter the HTTPS address of your email website or compose page:"),
+                                          QLineEdit::Normal, value, &ok).trimmed();
+            if (!ok) {
+                return false;
+            }
+            const QUrl url = QUrl::fromUserInput(value);
+            if (url.isValid() && url.scheme() == QLatin1String("https") && !url.host().isEmpty() && url.userInfo().isEmpty()) {
+                website = url.toString();
+                break;
+            }
+            KMessageBox::error(this, i18n("Enter a valid HTTPS website address."), i18n("Set Email Website"));
+        }
+    }
+    config.writeEntry("emailWebsite", website);
+    config.sync();
+    return true;
+}
+
+void RenderWidget::shareByEmailWebsite(const QString &filePath)
+{
+    if (filePath.isEmpty() || !QFileInfo::exists(filePath)) {
+        KMessageBox::error(this, i18n("The rendered file could not be found."), i18n("Share"));
+        return;
+    }
+    KConfigGroup config(KSharedConfig::openConfig(), "RenderWidget");
+    QString website = config.readEntry("emailWebsite", QString());
+    if (website.isEmpty()) {
+        if (!chooseEmailWebsite()) {
+            return;
+        }
+        website = config.readEntry("emailWebsite", QString());
+    }
+    if (KMessageBox::questionTwoActions(this,
+                                        i18n("Your email website will open in your browser. Attach the rendered file yourself; it cannot be attached automatically.\n\n"
+                                             "The file path will be copied so you can paste it into the attachment chooser:\n%1",
+                                             QDir::toNativeSeparators(filePath)),
+                                        i18n("Share by Email"), KGuiItem(i18n("Copy Path and Open Website")), KStandardGuiItem::cancel()) !=
+        KMessageBox::PrimaryAction) {
+        return;
+    }
+    QApplication::clipboard()->setText(filePath);
+    if (!QDesktopServices::openUrl(QUrl(website))) {
+        KMessageBox::error(this, i18n("Could not open the email website. The rendered file path has been copied to the clipboard."), i18n("Share by Email"));
     }
 }
 
@@ -2060,6 +2155,7 @@ void RenderWidget::slotStartCurrentJob()
 void RenderWidget::slotCheckJob()
 {
     bool activate = false;
+    m_view.shareButton->setEnabled(false);
     auto *current = static_cast<RenderJobItem *>(m_view.running_jobs->currentItem());
     if (current) {
         if (current->status() == RUNNINGJOB || current->status() == STARTINGJOB) {

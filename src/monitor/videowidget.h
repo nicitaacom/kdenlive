@@ -17,6 +17,7 @@
 #include <QSemaphore>
 #include <QThread>
 #include <QTimer>
+#include <atomic>
 
 #include "scopes/sharedframe.h"
 
@@ -203,14 +204,14 @@ protected:
     /** @brief For some reason on Qt6 fullscreen switch, image position is not correctly updated, so use this to track state */
     bool refreshZoom{false};
     bool m_fullScreen{false};
-    SharedFrame m_sharedFrame;
+    /** Take a reference under the lock, then convert and upload without blocking playback. */
+    SharedFrame displayFrame() const;
     bool m_sendFrame;
     QSemaphore m_analyseSem;
     float m_zoom;
     QRectF m_rect;
     QPointF m_monitorOffset;
     QSize m_profileSize;
-    QMutex m_mutex;
     bool m_isInitialized{false};
     int m_maxProducerPosition{0};
     bool m_nearestNeighborInterpolation{false};
@@ -219,6 +220,8 @@ protected:
     virtual void updateRulerHeight(int addedHeight);
 
 private:
+    mutable QMutex m_frameMutex;
+    SharedFrame m_sharedFrame;
     QRect m_effectRect;
     QPoint m_panStart;
     QPoint m_dragStart;
@@ -315,10 +318,8 @@ public:
     explicit FrameRenderer();
     ~FrameRenderer();
     QSemaphore *semaphore() { return &m_semaphore; }
-    SharedFrame getDisplayFrame();
     Q_INVOKABLE void showFrame(Mlt::Frame frame);
     void requestImage();
-    QImage image() const { return m_image; }
 
 Q_SIGNALS:
     void frameDisplayed(const SharedFrame &frame);
@@ -326,7 +327,5 @@ Q_SIGNALS:
 
 private:
     QSemaphore m_semaphore;
-    SharedFrame m_displayFrame;
-    bool m_imageRequested;
-    QImage m_image;
+    std::atomic_bool m_imageRequested;
 };

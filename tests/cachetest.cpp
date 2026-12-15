@@ -8,11 +8,74 @@
 // test specific headers
 #include "doc/docundostack.hpp"
 #include "doc/kdenlivedoc.h"
+#include "doc/kthumb.h"
+#include "monitor/scopes/sharedframe.h"
 
 #include "core.h"
 #include "utils/thumbnailcache.hpp"
 
 #include <QStandardPaths>
+#include <future>
+#include <mlt++/Mlt.h>
+
+TEST_CASE("Thumbnail extraction respects the returned pixel format and row stride", "[Cache]")
+{
+    const auto read = [](mlt_image_format format, QByteArray pixels, int displayWidth = 0) {
+        Mlt::Frame frame(mlt_frame_init(nullptr));
+        mlt_frame_close(frame.get_frame());
+        frame.set("width", 3);
+        frame.set("height", 2);
+        frame.set("format", int(format));
+        mlt_frame_set_image(frame.get_frame(), reinterpret_cast<uint8_t *>(pixels.data()), int(pixels.size()), nullptr);
+        return KThumb::getFrame(&frame, 3, 2, displayWidth);
+    };
+    // The second row starts at byte nine, with no row padding. The result
+    // must keep its own pixels after the source frame is released.
+    const auto rgb = QByteArray::fromHex("ff0000 0000ff ffff00 ff00ff 00ffff 00ff00");
+    const auto image = read(mlt_image_rgb, rgb);
+    REQUIRE(image.size() == QSize(3, 2));
+    CHECK(image.pixelColor(0, 0) == Qt::red);
+    CHECK(image.pixelColor(0, 1) == Qt::magenta);
+    CHECK(image.pixelColor(2, 1) == Qt::green);
+    const auto wide = read(mlt_image_rgb, rgb, 6);
+    REQUIRE(wide.size() == QSize(6, 2));
+    CHECK(wide.pixelColor(5, 1) == Qt::green);
+    const auto rgba = read(mlt_image_rgba, QByteArray::fromHex("ff00007f 0000ffff ffff00ff ff00ff00 00ffffff 00ff0040"));
+    REQUIRE(rgba.size() == QSize(3, 2));
+    CHECK(rgba.pixelColor(0, 0) == QColor(255, 0, 0, 127));
+    CHECK(rgba.pixelColor(2, 1) == QColor(0, 255, 0, 64));
+    CHECK(read(mlt_image_yuv422, QByteArray(12, '\0')).isNull());
+}
+
+TEST_CASE("The preview distinguishes a repaint from a new edit at the same position", "[Cache]")
+{
+    const auto makeFrame = [](uint8_t channel) {
+        Mlt::Frame raw(mlt_frame_init(nullptr));
+        mlt_frame_close(raw.get_frame());
+        raw.set("width", 4);
+        raw.set("height", 2);
+        raw.set("format", int(mlt_image_rgb));
+        auto *data = static_cast<uint8_t *>(mlt_pool_alloc(24));
+        std::fill_n(data, 24, channel);
+        mlt_frame_set_image(raw.get_frame(), data, 24, mlt_pool_release);
+        return SharedFrame(raw);
+    };
+    const auto original = makeFrame(57);
+    const SharedFrame repaint(original);
+    const auto edit = makeFrame(99);
+    CHECK(original.sharesFrameWith(repaint));
+    CHECK(original.get_position() == edit.get_position());
+    CHECK_FALSE(original.sharesFrameWith(edit));
+    REQUIRE(original.get_image(mlt_image_rgb));
+    CHECK(original.get_image(mlt_image_rgb)[23] == 57);
+    // This producer has no converter. Consumers must never see RGB bytes
+    // masquerading as RGBA or planar YUV, even on a repeated request.
+    CHECK_FALSE(original.get_image(mlt_image_rgba));
+    CHECK_FALSE(repaint.get_image(mlt_image_rgba));
+    CHECK_FALSE(original.get_image(mlt_image_yuv420p));
+    CHECK_FALSE(SharedFrame().get_image(mlt_image_rgba));
+    CHECK(edit.get_image(mlt_image_rgb)[23] == 99);
+}
 
 TEST_CASE("Cache insert-remove", "[Cache]")
 {

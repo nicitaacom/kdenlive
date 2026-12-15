@@ -143,6 +143,10 @@ public:
             vertexData[4 * i + 1] += modelView(1, 3);
         }
 
+        const uint8_t *image = sharedFrame.get_image(mlt_image_yuv420p);
+        if (!image) {
+            return;
+        }
         m_window->beginExternalCommands();
 
         void *p = [m_vbuf contents];
@@ -164,7 +168,6 @@ public:
         // (Re)create the textures
         int iwidth = sharedFrame.get_image_width();
         int iheight = sharedFrame.get_image_height();
-        const uint8_t *image = sharedFrame.get_image(mlt_image_yuv420p);
         for (int i = 0; i < 3; i++) {
             [m_texture[i] release];
         }
@@ -337,11 +340,10 @@ void MetalVideoWidget::initialize()
 
 void MetalVideoWidget::renderVideo()
 {
-    m_mutex.lock();
-    if (m_sharedFrame.is_valid()) {
-        m_renderer->render(size(), rect(), devicePixelRatio(), zoom(), offset(), m_monitorOffset, m_sharedFrame);
+    const auto frame = displayFrame();
+    if (frame.is_valid()) {
+        m_renderer->render(size(), rect(), devicePixelRatio(), zoom(), offset(), m_monitorOffset, frame);
     }
-    m_mutex.unlock();
     VideoWidget::renderVideo();
 }
 

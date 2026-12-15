@@ -41,6 +41,8 @@ public:
     SharedFrame &operator=(const SharedFrame &other);
 
     bool is_valid() const;
+    /** Repaints can reuse the same pixels. A new edit at the same time is a different frame. */
+    bool sharesFrameWith(const SharedFrame &other) const { return d.constData() == other.d.constData(); }
     Mlt::Frame clone(bool audio = false, bool image = false, bool alpha = false) const;
     int get_int(const char *name) const;
     int64_t get_int64(const char *name) const;

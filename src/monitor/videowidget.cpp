@@ -177,6 +177,11 @@ void VideoWidget::updateAudioForAnalysis()
 
 void VideoWidget::initialize()
 {
+    // Undocking or recreating a graphics context can initialize the same
+    // monitor more than once. Its frame thread belongs to the widget.
+    if (m_frameRenderer) {
+        return;
+    }
     m_frameRenderer = new FrameRenderer();
     connect(m_frameRenderer, &FrameRenderer::frameDisplayed, this, &VideoWidget::onFrameDisplayed, Qt::QueuedConnection);
     connect(m_frameRenderer, &FrameRenderer::frameDisplayed, this, &VideoWidget::frameDisplayed, Qt::QueuedConnection);
@@ -196,9 +201,15 @@ void VideoWidget::renderVideo()
 #endif
 }
 
+SharedFrame VideoWidget::displayFrame() const
+{
+    const QMutexLocker lock(&m_frameMutex);
+    return m_sharedFrame;
+}
+
 QImage VideoWidget::image() const
 {
-    SharedFrame frame = m_frameRenderer->getDisplayFrame();
+    const auto frame = displayFrame();
     if (frame.is_valid()) {
         const uint8_t *image = frame.get_image(mlt_image_rgba);
         if (image) {
@@ -1032,10 +1043,11 @@ void VideoWidget::setZoom(float zoom, bool force)
 
 void VideoWidget::onFrameDisplayed(const SharedFrame &frame)
 {
-    m_mutex.lock();
-    m_sharedFrame = frame;
+    {
+        const QMutexLocker lock(&m_frameMutex);
+        m_sharedFrame = frame;
+    }
     m_sendFrame = sendFrameForAnalysis;
-    m_mutex.unlock();
     quickWindow()->update();
 }
 
@@ -1188,20 +1200,12 @@ void FrameRenderer::requestImage()
 
 void FrameRenderer::showFrame(Mlt::Frame frame)
 {
-    // Save this frame for future use and to keep a reference to the GL Texture.
-    m_displayFrame = SharedFrame(frame);
-    Q_EMIT frameDisplayed(m_displayFrame);
-    if (m_imageRequested) {
-        m_imageRequested = false;
+    Q_EMIT frameDisplayed(SharedFrame(frame));
+    if (m_imageRequested.exchange(false)) {
         Q_EMIT imageReady();
     }
 
     m_semaphore.release();
-}
-
-SharedFrame FrameRenderer::getDisplayFrame()
-{
-    return m_displayFrame;
 }
 
 void VideoWidget::refreshSceneLayout()

@@ -7,9 +7,11 @@ SPDX-License-Identifier: GPL-3.0-only OR LicenseRef-KDE-Accepted-GPL
 
 #pragma once
 
+#include "definitions.h"
 #include <QImage>
 #include <QMap>
 #include <QUrl>
+#include <memory>
 
 namespace Mlt {
 class Producer;
@@ -17,12 +19,16 @@ class Frame;
 } // namespace Mlt
 
 namespace KThumb {
+/** Title scenes share Qt graphics item data across producers. */
+bool mayRenderTitle(ClipType::ProducerType type);
+QImage renderThumbnail(std::unique_ptr<Mlt::Producer> source, ClipType::ProducerType type, int frameNumber);
 QPixmap getImage(const QUrl &url, int width, int height = -1);
 QPixmap getImage(const QUrl &url, int frame, int width, int height = -1, QMap<QString, QString> params = QMap<QString, QString>());
 QPixmap getImageWithParams(const QUrl &url, QMap<QString, QString> params, int width, int height = -1);
 QImage getFrame(Mlt::Producer *producer, int framepos, int width, int height, int displayWidth = 0);
 QImage getFrame(Mlt::Producer &producer, int framepos, int width, int height, int displayWidth = 0);
-QImage getFrame(Mlt::Frame *frame, int width = 0, int height = 0, int scaledWidth = 0);
+/** Read an owned image, optionally correcting the display size after decoding. */
+QImage getFrame(Mlt::Frame *frame, int width = 0, int height = 0, int scaledWidth = 0, Qt::TransformationMode scaleMode = Qt::FastTransformation);
 /** @brief Calculates image variance, useful to know if a thumbnail is interesting.
  *  @return an integer between 0 and 100. 0 means no variance, eg. black image while bigger values mean contrasted image
  * */

@@ -11,7 +11,46 @@ SPDX-License-Identifier: GPL-3.0-only OR LicenseRef-KDE-Accepted-GPL
 
 #include <mlt++/Mlt.h>
 
+#include <QMutex>
 #include <QPixmap>
+
+bool KThumb::mayRenderTitle(ClipType::ProducerType type)
+{
+    return type == ClipType::Text || type == ClipType::TextTemplate || type == ClipType::Timeline || type == ClipType::Playlist;
+}
+
+QImage KThumb::renderThumbnail(std::unique_ptr<Mlt::Producer> source, ClipType::ProducerType type, int frameNumber)
+{
+    if (!source || !source->is_valid()) {
+        return {};
+    }
+    // MLT's title renderer calls QGraphicsItem::setData on a shared Qt data
+    // store. Parallel thumbnail jobs can race even for two different titles.
+    // Keep scene creation, drawing and destruction under the same lock. Do
+    // not hold it during project lookups, cache access or UI notification.
+    static QMutex titleMutex;
+    QMutexLocker lock(mayRenderTitle(type) ? &titleMutex : nullptr);
+    auto producer = std::move(source);
+    auto &profile = pCore->thumbProfile();
+    if (type != ClipType::Timeline && type != ClipType::Playlist) {
+        Mlt::Filter scaler(profile, "swscale");
+        Mlt::Filter padder(profile, "resize");
+        Mlt::Filter converter(profile, "avcolor_space");
+        producer->attach(scaler);
+        producer->attach(padder);
+        producer->attach(converter);
+    }
+    producer->seek(frameNumber);
+    std::unique_ptr<Mlt::Frame> frame(producer->get_frame());
+    if (!frame || !frame->is_valid()) {
+        return {};
+    }
+    frame->set("consumer.deinterlacer", "onefield");
+    frame->set("consumer.top_field_first", -1);
+    frame->set("consumer.rescale", "nearest");
+    return getFrame(frame.get(), profile.width(), profile.height(), qRound(profile.height() * pCore->getCurrentDar()));
+}
+
 // static
 QPixmap KThumb::getImage(const QUrl &url, int width, int height)
 {
@@ -76,29 +115,18 @@ QImage KThumb::getFrame(Mlt::Producer *producer, int framepos, int width, int he
     }
 
     producer->seek(framepos);
-    Mlt::Frame *frame = producer->get_frame();
-    const QImage p = getFrame(frame, width, height, displayWidth);
-    delete frame;
-    return p;
+    std::unique_ptr<Mlt::Frame> frame(producer->get_frame());
+    return getFrame(frame.get(), width, height, displayWidth);
 }
 
 // static
 QImage KThumb::getFrame(Mlt::Producer &producer, int framepos, int width, int height, int displayWidth)
 {
-    if (!producer.is_valid()) {
-        QImage p(displayWidth, height, QImage::Format_ARGB32_Premultiplied);
-        p.fill(QColor(Qt::red).rgb());
-        return p;
-    }
-    producer.seek(framepos);
-    Mlt::Frame *frame = producer.get_frame();
-    const QImage p = getFrame(frame, width, height, displayWidth);
-    delete frame;
-    return p;
+    return getFrame(&producer, framepos, width, height, displayWidth);
 }
 
 // static
-QImage KThumb::getFrame(Mlt::Frame *frame, int width, int height, int scaledWidth)
+QImage KThumb::getFrame(Mlt::Frame *frame, int width, int height, int scaledWidth, Qt::TransformationMode scaleMode)
 {
     if (frame == nullptr || !frame->is_valid()) {
         qDebug() << "* * * *INVALID FRAME";
@@ -107,16 +135,20 @@ QImage KThumb::getFrame(Mlt::Frame *frame, int width, int height, int scaledWidt
     int ow = width;
     int oh = height;
     mlt_image_format format = mlt_image_rgba;
-    const uchar *imagedata = frame->get_image(format, ow, oh);
-    if (imagedata) {
-        QImage temp(ow, oh, QImage::Format_ARGB32);
-        memcpy(temp.scanLine(0), imagedata, unsigned(ow * oh * 4));
-        if (scaledWidth == 0 || scaledWidth == width) {
-            return temp.rgbSwapped();
-        }
-        return temp.rgbSwapped().scaled(scaledWidth, height == 0 ? oh : height);
+    const uchar *pixels = frame->get_image(format, ow, oh);
+    if (!pixels || ow <= 0 || oh <= 0 || (format != mlt_image_rgba && format != mlt_image_rgb)) {
+        return {};
     }
-    return QImage();
+    // get_image can return a different format than requested. MLT's RGB
+    // rows are packed even when their length is not a multiple of four.
+    const bool rgb = format == mlt_image_rgb;
+    const QImage view(pixels, ow, oh, qsizetype(ow) * (rgb ? 3 : 4), rgb ? QImage::Format_RGB888 : QImage::Format_RGBA8888);
+    const QSize target(scaledWidth, height > 0 ? height : oh);
+    if (scaledWidth > 0 && target != view.size()) {
+        return view.scaled(target, Qt::IgnoreAspectRatio, scaleMode).convertToFormat(QImage::Format_ARGB32);
+    }
+    // Conversion also detaches from MLT's buffer before the frame is released.
+    return view.convertToFormat(QImage::Format_ARGB32);
 }
 
 // static

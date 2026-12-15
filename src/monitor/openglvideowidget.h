@@ -7,11 +7,11 @@
 
 #include "videowidget.h"
 
-#include <QOffscreenSurface>
 #include <QOpenGLContext>
 #include <QOpenGLFramebufferObject>
 #include <QOpenGLFunctions>
 #include <QOpenGLShaderProgram>
+#include <QPointer>
 
 class OpenGLVideoWidget : public VideoWidget, protected QOpenGLFunctions
 {
@@ -25,12 +25,19 @@ public:
 public Q_SLOTS:
     void initialize() override;
     void renderVideo() override;
-    void onFrameDisplayed(const SharedFrame &frame) override;
 
 private:
     void createShader();
+    void releaseGraphicsResources();
 
-    QOffscreenSurface m_offscreenSurface;
+    struct VideoTextures {
+        GLuint planes[3]{};
+        QSize size;
+        bool nearest{false};
+        SharedFrame uploaded;
+        bool update(QOpenGLContext *context, const SharedFrame &frame, bool nearestNeighbor);
+    };
+
     std::unique_ptr<QOpenGLShaderProgram> m_shader;
     GLint m_projectionLocation;
     GLint m_modelViewLocation;
@@ -38,10 +45,7 @@ private:
     GLint m_texCoordLocation;
     GLint m_colorspaceLocation;
     GLint m_textureLocation[3];
-    QOpenGLContext *m_quickContext;
-    std::unique_ptr<QOpenGLContext> m_context;
-    QOpenGLFramebufferObject *m_fbo{nullptr};
-    GLuint m_renderTexture[3];
-    GLuint m_displayTexture[3];
-    bool m_isThreadedOpenGL;
+    QPointer<QOpenGLContext> m_quickContext;
+    std::unique_ptr<QOpenGLFramebufferObject> m_fbo;
+    VideoTextures m_displayTexture;
 };

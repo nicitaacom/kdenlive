@@ -14,7 +14,7 @@
 #include <QOpenGLFunctions_3_2_Core>
 #endif
 #include <QOpenGLVersionFunctionsFactory>
-#include <utility>
+#include <array>
 
 #ifdef QT_NO_DEBUG
 #define check_error(fn)                                                                                                                                        \
@@ -32,35 +32,48 @@
 
 OpenGLVideoWidget::OpenGLVideoWidget(int id, QObject *parent)
     : VideoWidget{id, parent}
-    , m_quickContext(nullptr)
-    , m_isThreadedOpenGL(false)
 {
-    m_renderTexture[0] = m_renderTexture[1] = m_renderTexture[2] = 0;
-    m_displayTexture[0] = m_displayTexture[1] = m_displayTexture[2] = 0;
 }
 
 OpenGLVideoWidget::~OpenGLVideoWidget()
 {
-    qDebug() << "begin";
-    if (m_renderTexture[0] && m_displayTexture[0] && m_context) {
-        m_context->makeCurrent(&m_offscreenSurface);
-        m_context->functions()->glDeleteTextures(3, m_renderTexture);
-        if (m_displayTexture[0] && m_displayTexture[1] && m_displayTexture[2]) m_context->functions()->glDeleteTextures(3, m_displayTexture);
-        m_context->doneCurrent();
+    // The widget can be closed before its scene graph is invalidated.
+    if (m_quickContext && m_quickContext->thread() == QThread::currentThread() && !QOpenGLContext::currentContext()) {
+        QOffscreenSurface surface;
+        surface.setFormat(m_quickContext->format());
+        surface.create();
+        if (surface.isValid() && m_quickContext->makeCurrent(&surface)) {
+            releaseGraphicsResources();
+            m_quickContext->doneCurrent();
+            return;
+        }
     }
+    releaseGraphicsResources();
+}
+
+void OpenGLVideoWidget::releaseGraphicsResources()
+{
+    auto *context = QOpenGLContext::currentContext();
+    if (m_displayTexture.planes[0] && context && m_quickContext && QOpenGLContext::areSharing(context, m_quickContext)) {
+        context->functions()->glDeleteTextures(3, m_displayTexture.planes);
+    }
+    m_displayTexture = {};
+    m_fbo.reset();
+    m_shader.reset();
 }
 
 void OpenGLVideoWidget::initialize()
 {
     qDebug() << "begin";
     auto context = static_cast<QOpenGLContext *>(quickWindow()->rendererInterface()->getResource(quickWindow(), QSGRendererInterface::OpenGLContextResource));
-    m_quickContext = context;
-
-    if (!m_offscreenSurface.isValid()) {
-        m_offscreenSurface.setFormat(context->format());
-        m_offscreenSurface.create();
+    if (!context || !context->isValid()) {
+        return;
     }
-    Q_ASSERT(m_offscreenSurface.isValid());
+    // Texture names and the last uploaded frame are specific to this scene graph.
+    releaseGraphicsResources();
+    m_quickContext = context;
+    connect(quickWindow(), &QQuickWindow::sceneGraphInvalidated, this, &OpenGLVideoWidget::releaseGraphicsResources,
+            Qt::ConnectionType(Qt::DirectConnection | Qt::UniqueConnection));
 
     initializeOpenGLFunctions();
     qDebug() << "OpenGL vendor" << QString::fromUtf8((const char *)glGetString(GL_VENDOR));
@@ -125,79 +138,80 @@ void OpenGLVideoWidget::createShader()
     m_texCoordLocation = m_shader->attributeLocation("texCoord");
 }
 
-static void uploadTextures(QOpenGLContext *context, const SharedFrame &frame, GLuint texture[], bool nearestNeighborInterpolation)
+bool OpenGLVideoWidget::VideoTextures::update(QOpenGLContext *context, const SharedFrame &frame, bool nearestNeighbor)
 {
-    int width = frame.get_image_width();
-    int height = frame.get_image_height();
-    const uint8_t *image = frame.get_image(mlt_image_yuv420p);
+    if (!frame.is_valid()) {
+        return false;
+    }
+    // QML also repaints when a guide, handle or playback control changes.
+    // Only upload new pixel data, including edits made at a paused playhead.
+    const bool newFrame = !uploaded.sharesFrameWith(frame);
+    const bool setFilter = !planes[0] || nearest != nearestNeighbor;
+    if (!newFrame && !setFilter) {
+        return true;
+    }
+
+    const QSize nextSize(frame.get_image_width(), frame.get_image_height());
+    const uint8_t *image = newFrame ? frame.get_image(mlt_image_yuv420p) : nullptr;
+    if (newFrame && (!image || nextSize.width() < 2 || nextSize.height() < 2)) {
+        return false;
+    }
     QOpenGLFunctions *f = context->functions();
-
-    // The planes of pixel data may not be a multiple of the default 4 bytes.
+    const bool create = !planes[0];
+    if (create) {
+        f->glGenTextures(3, planes);
+        check_error(f);
+    }
+    const int interpolation = nearestNeighbor ? GL_NEAREST : GL_LINEAR;
+    // Chroma rows can be narrower than the default four-byte alignment.
     f->glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
-
-    // Upload each plane of YUV to a texture.
-    if (texture[0]) f->glDeleteTextures(3, texture);
-    check_error(f);
-    f->glGenTextures(3, texture);
-    check_error(f);
-    int interpolation = nearestNeighborInterpolation ? GL_NEAREST : GL_LINEAR;
-
-    f->glBindTexture(GL_TEXTURE_2D, texture[0]);
-    check_error(f);
-    f->glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, interpolation);
-    check_error(f);
-    f->glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, interpolation);
-    check_error(f);
-    f->glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
-    check_error(f);
-    f->glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
-    check_error(f);
-    f->glTexImage2D(GL_TEXTURE_2D, 0, GL_LUMINANCE, width, height, 0, GL_LUMINANCE, GL_UNSIGNED_BYTE, image);
-    check_error(f);
-
-    f->glBindTexture(GL_TEXTURE_2D, texture[1]);
-    check_error(f);
-    f->glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, interpolation);
-    check_error(f);
-    f->glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, interpolation);
-    check_error(f);
-    f->glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
-    check_error(f);
-    f->glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
-    check_error(f);
-    f->glTexImage2D(GL_TEXTURE_2D, 0, GL_LUMINANCE, width / 2, height / 2, 0, GL_LUMINANCE, GL_UNSIGNED_BYTE, image + width * height);
-    check_error(f);
-
-    f->glBindTexture(GL_TEXTURE_2D, texture[2]);
-    check_error(f);
-    f->glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, interpolation);
-    check_error(f);
-    f->glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, interpolation);
-    check_error(f);
-    f->glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
-    check_error(f);
-    f->glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
-    check_error(f);
-    f->glTexImage2D(GL_TEXTURE_2D, 0, GL_LUMINANCE, width / 2, height / 2, 0, GL_LUMINANCE, GL_UNSIGNED_BYTE, image + width * height + width / 2 * height / 2);
-    check_error(f);
-    // Restore the default pixel alignment .
+    for (int plane = 0; plane < 3; ++plane) {
+        f->glBindTexture(GL_TEXTURE_2D, planes[plane]);
+        if (create) {
+            f->glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+            f->glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+        }
+        if (setFilter) {
+            f->glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, interpolation);
+            f->glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, interpolation);
+        }
+        if (newFrame) {
+            const int width = plane == 0 ? nextSize.width() : nextSize.width() / 2;
+            const int height = plane == 0 ? nextSize.height() : nextSize.height() / 2;
+            if (create || size != nextSize) {
+                f->glTexImage2D(GL_TEXTURE_2D, 0, GL_LUMINANCE, width, height, 0, GL_LUMINANCE, GL_UNSIGNED_BYTE, image);
+            } else {
+                f->glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, width, height, GL_LUMINANCE, GL_UNSIGNED_BYTE, image);
+            }
+            image += qsizetype(width) * height;
+        }
+        check_error(f);
+    }
     f->glPixelStorei(GL_UNPACK_ALIGNMENT, 4);
+    nearest = nearestNeighbor;
+    size = nextSize;
+    uploaded = frame;
+    return true;
 }
 
 void OpenGLVideoWidget::renderVideo()
 {
     auto context = static_cast<QOpenGLContext *>(quickWindow()->rendererInterface()->getResource(quickWindow(), QSGRendererInterface::OpenGLContextResource));
-    if (!m_quickContext) {
-        qDebug() << "No quickContext";
-        return;
-    }
-    if (!context->isValid()) {
-        qDebug() << "No QSGRendererInterface::OpenGLContextResource";
+    if (!context || !context->isValid() || context != m_quickContext || !m_shader) {
         return;
     }
 #ifndef QT_NO_DEBUG
     QOpenGLFunctions *f = context->functions();
 #endif
+    const auto frame = displayFrame();
+    if (!frame.is_valid() || m_rect.isEmpty() || size().isEmpty()) {
+        return;
+    }
+    quickWindow()->beginExternalCommands();
+    if (!m_displayTexture.update(context, frame, m_nearestNeighborInterpolation)) {
+        quickWindow()->endExternalCommands();
+        return;
+    }
     float width = this->width() * devicePixelRatioF();
     float height = this->height() * devicePixelRatioF();
 
@@ -207,25 +221,11 @@ void OpenGLVideoWidget::renderVideo()
     glViewport(0, qRound(m_displayRulerHeight * devicePixelRatioF() * 0.5), int(width), int(height));
     check_error(f);
 
-    if (!m_isThreadedOpenGL) {
-        m_mutex.lock();
-        if (!m_sharedFrame.is_valid()) {
-            m_mutex.unlock();
-            return;
-        }
-        uploadTextures(context, m_sharedFrame, m_displayTexture, m_nearestNeighborInterpolation);
-        m_mutex.unlock();
-    }
-
-    if (!m_displayTexture[0]) {
-        return;
-    }
-    quickWindow()->beginExternalCommands();
     // Bind textures.
     for (int i = 0; i < 3; ++i) {
-        if (m_displayTexture[i]) {
+        if (m_displayTexture.planes[i]) {
             glActiveTexture(GL_TEXTURE0 + i);
-            glBindTexture(GL_TEXTURE_2D, m_displayTexture[i]);
+            glBindTexture(GL_TEXTURE_2D, m_displayTexture.planes[i]);
             check_error(f);
         }
     }
@@ -257,27 +257,20 @@ void OpenGLVideoWidget::renderVideo()
     check_error(f);
 
     // Provide vertices of triangle strip.
-    QVector<QVector2D> vertices;
     width = m_rect.width() * devicePixelRatioF();
     height = m_rect.height() * devicePixelRatioF();
-    vertices << QVector2D(-width / 2.0f, -height / 2.0f);
-    vertices << QVector2D(-width / 2.0f, height / 2.0f);
-    vertices << QVector2D(width / 2.0f, -height / 2.0f);
-    vertices << QVector2D(width / 2.0f, height / 2.0f);
+    const std::array<QVector2D, 4> vertices{
+        QVector2D(-width / 2, -height / 2), QVector2D(-width / 2, height / 2), QVector2D(width / 2, -height / 2), QVector2D(width / 2, height / 2)};
     m_shader->enableAttributeArray(m_vertexLocation);
     check_error(f);
-    m_shader->setAttributeArray(m_vertexLocation, vertices.constData());
+    m_shader->setAttributeArray(m_vertexLocation, vertices.data());
     check_error(f);
 
     // Provide texture coordinates.
-    QVector<QVector2D> texCoord;
-    texCoord << QVector2D(0.0f, 1.0f);
-    texCoord << QVector2D(0.0f, 0.0f);
-    texCoord << QVector2D(1.0f, 1.0f);
-    texCoord << QVector2D(1.0f, 0.0f);
+    static const std::array<QVector2D, 4> texCoord{QVector2D(0, 1), QVector2D(0, 0), QVector2D(1, 1), QVector2D(1, 0)};
     m_shader->enableAttributeArray(m_texCoordLocation);
     check_error(f);
-    m_shader->setAttributeArray(m_texCoordLocation, texCoord.constData());
+    m_shader->setAttributeArray(m_texCoordLocation, texCoord.data());
     check_error(f);
 
     // Render
@@ -292,10 +285,9 @@ void OpenGLVideoWidget::renderVideo()
             m_shader->setUniformValue(m_modelViewLocation, modelView);
         }
         if ((m_fbo == nullptr) || m_fbo->size() != m_profileSize) {
-            delete m_fbo;
             QOpenGLFramebufferObjectFormat fmt;
             fmt.setSamples(1);
-            m_fbo = new QOpenGLFramebufferObject(m_profileSize.width(), m_profileSize.height(), fmt); // GL_TEXTURE_2D);
+            m_fbo = std::make_unique<QOpenGLFramebufferObject>(m_profileSize.width(), m_profileSize.height(), fmt);
         }
         m_fbo->bind();
         glViewport(0, 0, m_profileSize.width(), m_profileSize.height());
@@ -316,7 +308,7 @@ void OpenGLVideoWidget::renderVideo()
     m_shader->disableAttributeArray(m_texCoordLocation);
     m_shader->release();
     for (int i = 0; i < 3; ++i) {
-        if (m_displayTexture[i]) {
+        if (m_displayTexture.planes[i]) {
             glActiveTexture(GL_TEXTURE0 + i);
             glBindTexture(GL_TEXTURE_2D, 0);
             check_error(f);
@@ -327,34 +319,6 @@ void OpenGLVideoWidget::renderVideo()
 
     quickWindow()->endExternalCommands();
     VideoWidget::renderVideo();
-}
-
-void OpenGLVideoWidget::onFrameDisplayed(const SharedFrame &frame)
-{
-    if (m_isThreadedOpenGL && !m_context) {
-        m_context.reset(new QOpenGLContext);
-        if (m_context) {
-            m_context->setFormat(m_quickContext->format());
-            m_context->setShareContext(m_quickContext);
-            m_context->create();
-        }
-    }
-    if (m_context && m_context->isValid()) {
-        // Using threaded OpenGL to upload textures.
-        QOpenGLFunctions *f = m_context->functions();
-        m_context->makeCurrent(&m_offscreenSurface);
-        uploadTextures(m_context.get(), frame, m_renderTexture, m_nearestNeighborInterpolation);
-        f->glBindTexture(GL_TEXTURE_2D, 0);
-        check_error(f);
-        f->glFinish();
-        m_context->doneCurrent();
-
-        m_mutex.lock();
-        for (int i = 0; i < 3; ++i)
-            std::swap(m_renderTexture[i], m_displayTexture[i]);
-        m_mutex.unlock();
-    }
-    VideoWidget::onFrameDisplayed(frame);
 }
 
 const QStringList OpenGLVideoWidget::getGPUInfo()

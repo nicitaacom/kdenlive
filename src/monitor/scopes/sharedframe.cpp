@@ -162,7 +162,10 @@ int SharedFrame::get_image_height() const
 
 const uint8_t *SharedFrame::get_image(mlt_image_format format) const
 {
-    mlt_image_format native_format = get_image_format();
+    if (!is_valid()) {
+        return nullptr;
+    }
+    const mlt_image_format native_format = get_image_format();
     int width = get_image_width();
     int height = get_image_height();
     uint8_t *image = nullptr;
@@ -170,6 +173,7 @@ const uint8_t *SharedFrame::get_image(mlt_image_format format) const
     if (format == mlt_image_none) {
         format = native_format;
     }
+    const auto requested = format;
 
     if (format == native_format) {
         // Native format is requested. Return frame image.
@@ -181,13 +185,16 @@ const uint8_t *SharedFrame::get_image(mlt_image_format format) const
         // under lock.
         auto *nonConstData = const_cast<FrameData *>(d.data());
 
-        nonConstData->m.lock();
+        const std::lock_guard lock(nonConstData->m);
 
         auto *cacheFrame = static_cast<Mlt::Frame *>(nonConstData->f.get_data(formatName));
         if (cacheFrame == nullptr) {
             // A cached image does not exist, create one.
             // Make a non-deep clone of the frame (including convert function)
             mlt_frame cloneFrame = mlt_frame_clone(nonConstData->f.get_frame(), 0);
+            if (!cloneFrame) {
+                return nullptr;
+            }
             cloneFrame->convert_image = nonConstData->f.get_frame()->convert_image;
             // Create a new cache frame
             cacheFrame = new Mlt::Frame(cloneFrame);
@@ -204,10 +211,10 @@ const uint8_t *SharedFrame::get_image(mlt_image_format format) const
         // Get the image from the cache frame.
         // This will cause a conversion if it was just created.
         image = static_cast<uint8_t *>(cacheFrame->get_image(format, width, height, 0));
-
-        nonConstData->m.unlock();
     }
-    return image;
+    // Consumers calculate row and plane offsets from the requested format.
+    // An unconverted buffer would be sampled with the wrong stride.
+    return format == requested && width == get_image_width() && height == get_image_height() ? image : nullptr;
 }
 
 mlt_audio_format SharedFrame::get_audio_format() const

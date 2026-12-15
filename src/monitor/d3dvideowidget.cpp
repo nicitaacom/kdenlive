@@ -132,24 +132,21 @@ void D3DVideoWidget::beforeRendering()
     m_context->UpdateSubresource(m_vbuf, 0, nullptr, vertexData, 0, 0);
 
     // (Re)create the textures
-    m_mutex.lock();
-    if (!m_sharedFrame.is_valid()) {
-        m_mutex.unlock();
+    const auto frame = displayFrame();
+    const uint8_t *image = frame.get_image(mlt_image_yuv420p);
+    if (!image) {
         quickWindow()->endExternalCommands();
         VideoWidget::beforeRendering();
         return;
     }
-    int iwidth = m_sharedFrame.get_image_width();
-    int iheight = m_sharedFrame.get_image_height();
-    const uint8_t *image = m_sharedFrame.get_image(mlt_image_yuv420p);
+    const int iwidth = frame.get_image_width();
+    const int iheight = frame.get_image_height();
     for (int i = 0; i < 3; i++) {
         if (m_texture[i]) m_texture[i]->Release();
     }
     m_texture[0] = initTexture(image, iwidth, iheight);
     m_texture[1] = initTexture(image + iwidth * iheight, iwidth / 2, iheight / 2);
     m_texture[2] = initTexture(image + iwidth * iheight + iwidth / 2 * iheight / 2, iwidth / 2, iheight / 2);
-    m_mutex.unlock();
-
     // Update the constants
     D3D11_MAPPED_SUBRESOURCE mp;
     // will copy the entire constant buffer every time -> pass WRITE_DISCARD -> prevent pipeline stalls

@@ -48,15 +48,22 @@ SPDX-License-Identifier: GPL-3.0-only OR LicenseRef-KDE-Accepted-GPL
 #include <kddockwidgets/DockWidget.h>
 
 #include <KLocalizedString>
+#include <QAbstractButton>
 #include <QApplication>
 #include <QCommandLineOption>
 #include <QCommandLineParser>
+#include <QDialog>
+#include <QDialogButtonBox>
 #include <QDir>
+#include <QFileDialog>
 #include <QFileInfo>
 #include <QIcon>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <QKeyEvent>
+#include <QMessageBox>
+#include <QPointer>
 #include <QProcess>
 #include <QQuickStyle>
 #include <QQuickWindow>
@@ -193,9 +200,71 @@ public:
     Application(int &argc, char **argv)
         : QApplication(argc, argv)
     {
+        installEventFilter(this);
     }
 
 protected:
+    bool eventFilter(QObject *receiver, QEvent *event) override
+    {
+        // Text editors and timecode fields can consume Return before a dialog
+        // sees it. Reserve Ctrl+Enter only when there is a single safe action.
+        if (event->type() != QEvent::ShortcutOverride && event->type() != QEvent::KeyPress) {
+            return false;
+        }
+        auto *key = static_cast<QKeyEvent *>(event);
+        const auto modifiers = key->modifiers() & ~Qt::KeypadModifier;
+        const bool apply = modifiers == Qt::ControlModifier && (key->key() == Qt::Key_Return || key->key() == Qt::Key_Enter);
+        const bool cancel = modifiers == Qt::NoModifier && key->key() == Qt::Key_Escape;
+        if (!apply && !cancel) {
+            return false;
+        }
+        auto *target = qobject_cast<QWidget *>(receiver);
+        auto *dialog = target ? qobject_cast<QDialog *>(target->window()) : nullptr;
+        if (!dialog || !dialog->isVisible() || (activePopupWidget() && activePopupWidget() != dialog) ||
+            (activeModalWidget() && activeModalWidget() != dialog) || qobject_cast<QMessageBox *>(dialog) || qobject_cast<QFileDialog *>(dialog)) {
+            return false;
+        }
+        QPointer<QAbstractButton> button;
+        for (auto *candidate : dialog->findChildren<QAbstractButton *>()) {
+            if (candidate->window() == dialog && candidate->isVisible() && candidate->property("kdenlivePrimary").toBool()) {
+                button = candidate;
+                break;
+            }
+        }
+        if (!button) {
+            for (auto *box : dialog->findChildren<QDialogButtonBox *>()) {
+                if (box->window() != dialog || !box->isVisible()) {
+                    continue;
+                }
+                for (auto *candidate : box->buttons()) {
+                    if (candidate->isVisible() && box->buttonRole(candidate) == QDialogButtonBox::AcceptRole) {
+                        if (button) {
+                            return false;
+                        }
+                        button = candidate;
+                    }
+                }
+            }
+        }
+        if (!button || (apply && !button->isEnabled())) {
+            return false;
+        }
+        event->accept();
+        if (event->type() == QEvent::KeyPress && !key->isAutoRepeat()) {
+            if (cancel) {
+                dialog->reject();
+            } else {
+                // Commit pending edits in spin boxes before invoking normal
+                // validation. Focus changes may disable or delete the button.
+                button->setFocus(Qt::ShortcutFocusReason);
+                if (button && button->isVisible() && button->isEnabled()) {
+                    button->click();
+                }
+            }
+        }
+        return true;
+    }
+
     bool event(QEvent *event) override
     {
         if (event->type() == QEvent::FileOpen) {

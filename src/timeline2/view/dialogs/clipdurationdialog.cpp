@@ -14,17 +14,22 @@ SPDX-License-Identifier: GPL-3.0-only OR LicenseRef-KDE-Accepted-GPL
 #include "timeline2/model/timelineitemmodel.hpp"
 
 #include <QFontDatabase>
+#include <QPushButton>
 
 #include <QWheelEvent>
 
 ClipDurationDialog::ClipDurationDialog(std::shared_ptr<TimelineItemModel> timeline, std::unordered_set<int> clipIds, QWidget *parent)
-    : QDialog(parent)
+    : QDialog(parent, Qt::Popup)
     , m_itemIds(clipIds)
     , m_fps(pCore->getCurrentFps())
     , m_model(timeline)
 {
     setFont(QFontDatabase::systemFont(QFontDatabase::SmallestReadableFont));
     setupUi(this);
+    setAttribute(Qt::WA_NoMouseReplay);
+    gridLayout->setContentsMargins(16, 14, 16, 14);
+    buttonBox->button(QDialogButtonBox::Ok)->setToolTip(i18n("Apply duration (Ctrl+Enter)"));
+    buttonBox->button(QDialogButtonBox::Cancel)->setToolTip(i18n("Cancel (Esc)"));
 
     // Calculate bounds for the resize
     int pos = -1;
@@ -173,6 +178,11 @@ ClipDurationDialog::ClipDurationDialog(std::shared_ptr<TimelineItemModel> timeli
     connect(m_cropEnd, &TimecodeDisplay::timeCodeEditingFinished, this, &ClipDurationDialog::slotCheckEnd);
 
     adjustSize();
+    if (parent) {
+        move(parent->window()->frameGeometry().center() - rect().center());
+    }
+    m_dur->setFocus();
+    m_dur->selectAll();
 }
 
 void ClipDurationDialog::accept()

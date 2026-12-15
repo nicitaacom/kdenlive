@@ -397,30 +397,30 @@ void GoogleDriveBrowser::openFolder(const QString &id, bool addToHistory)
     });
 }
 
-void GoogleDriveBrowser::downloadFile(const QString &id, const QString &name, QObject *context, std::function<void(const QUrl &)> finished)
+QNetworkReply *GoogleDriveBrowser::downloadFile(const QString &id, const QString &name, QObject *context, std::function<void(const QUrl &)> finished)
 {
     if (!validId(id)) {
-        return;
+        return nullptr;
     }
     const QString fileName = QFileInfo(name).fileName();
     if (fileName.isEmpty() || fileName == QLatin1String(".") || fileName == QLatin1String("..")) {
-        return;
+        return nullptr;
     }
     const QString directory = QStandardPaths::writableLocation(QStandardPaths::AppLocalDataLocation) + QStringLiteral("/drive-downloads/") + id;
     if (!QDir().mkpath(directory)) {
         pCore->displayMessage(i18n("Could not create the Drive download folder."), ErrorMessage);
-        return;
+        return nullptr;
     }
     const QString path = directory + QLatin1Char('/') + fileName;
-    if (QFileInfo::exists(path)) {
+    if (QFileInfo(path).size() > 0) {
         finished(QUrl::fromLocalFile(path));
-        return;
+        return nullptr;
     }
     auto *file = new QSaveFile(path, context);
     if (!file->open(QIODevice::WriteOnly)) {
         pCore->displayMessage(i18n("Could not save %1.", fileName), ErrorMessage);
         file->deleteLater();
-        return;
+        return nullptr;
     }
     auto *network = new QNetworkAccessManager(context);
     QUrl url(QStringLiteral("https://drive.usercontent.google.com/download"));
@@ -431,6 +431,7 @@ void GoogleDriveBrowser::downloadFile(const QString &id, const QString &name, QO
     url.setQuery(query);
     QNetworkRequest request(url);
     request.setAttribute(QNetworkRequest::RedirectPolicyAttribute, QNetworkRequest::NoLessSafeRedirectPolicy);
+    request.setTransferTimeout(30000);
     QNetworkReply *reply = network->get(request);
     pCore->displayMessage(i18n("Downloading %1…", fileName), InformationMessage);
     connect(reply, &QNetworkReply::readyRead, context, [reply, file]() { file->write(reply->readAll()); });
@@ -441,10 +442,11 @@ void GoogleDriveBrowser::downloadFile(const QString &id, const QString &name, QO
             file->cancelWriting();
             pCore->displayMessage(i18n("Could not download %1 from Google Drive.", fileName), ErrorMessage);
         } else {
-            finished(QUrl::fromLocalFile(path));
             pCore->displayMessage(i18n("Downloaded %1.", fileName), InformationMessage);
+            finished(QUrl::fromLocalFile(path));
         }
         file->deleteLater();
         network->deleteLater();
     });
+    return reply;
 }

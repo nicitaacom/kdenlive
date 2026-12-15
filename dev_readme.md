@@ -115,6 +115,9 @@ and errors stay visible alongside the latest confirmation.
   to apply the displayed time directly. After adding a camera move, change
   **Duration** in **Camera Motion** on either side of the cut and press
   **Apply** or **Enter**. Undo restores both sides together.
+  **Add Slide.mp3** places a sound from the [Slide folder](https://drive.google.com/drive/folders/1tkddHvG06FXINJ_sl3RdXlAG0W1QlhIL)
+  on a free audio track with its peak at the cut. The arrow offers five
+  variations. Each file downloads on first use and is reused across projects.
   Camera previews use that duration. The moves pair a short departure with a
   longer arrival, with mirrored edges, motion blur and color separation.
   The pairs are in `data/effects/templates/camera_transitions.xml` alongside

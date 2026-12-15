@@ -76,6 +76,7 @@ list(APPEND kdenlive_SRCS
     audiovisualizer/captionclient.cpp
     cliptools/cliptool.cpp
     cliptools/transitionduration.cpp
+    cliptools/transitionsound.cpp
     cliptools/transformedit.cpp
     cliptools/quickeffects.cpp
     cliptools/captionstyle.cpp

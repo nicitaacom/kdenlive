@@ -31,7 +31,8 @@ class GoogleDriveBrowser : public QWidget
 public:
     explicit GoogleDriveBrowser(QWidget *parent = nullptr);
     ~GoogleDriveBrowser() override;
-    static void downloadFile(const QString &id, const QString &name, QObject *context, std::function<void(const QUrl &)> finished);
+    /** Returns the pending transfer, or nullptr for a cached file or immediate error. */
+    static QNetworkReply *downloadFile(const QString &id, const QString &name, QObject *context, std::function<void(const QUrl &)> finished);
 
 protected:
     void showEvent(QShowEvent *event) override;

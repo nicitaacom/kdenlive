@@ -12,6 +12,7 @@ audio_visualizer.xml
 audiowave.xml
 audiowaveform.xml
 blur_area.xml
+blur_full.xml
 blur_moving_object.xml
 boxblur.xml
 box_blur.xml
@@ -22,6 +23,8 @@ copychannelstostereo.xml
 charcoal.xml
 chroma_hold.xml
 chroma.xml
+clip_animation.xml
+camera_motion.xml
 crop.xml
 dance.xml
 dropshadow.xml
@@ -39,6 +42,7 @@ gpstext.xml
 gpsgraphic.xml
 gradientmap.xml
 grain.xml
+green_screen.xml
 greyedge.xml
 greyscale.xml
 hsl_primaries.xml
@@ -94,6 +98,7 @@ pending_effects.xml
 sepia.xml
 shape.xml
 shear.xml
+smooth_zoom.xml
 speed.xml
 spot_remover.xml
 strobe.xml

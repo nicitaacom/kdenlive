@@ -267,7 +267,8 @@ bool TimelineFunctions::requestClipCut(std::shared_ptr<TimelineItemModel> timeli
 }
 
 bool TimelineFunctions::requestCutTransition(const std::shared_ptr<TimelineItemModel> &timeline, int outgoingClip, int incomingClip,
-                                             const QString &outgoingPreset, const QString &incomingPreset, Fun &undo, Fun &redo, int *incomingSegment)
+                                             const QString &outgoingPreset, const QString &incomingPreset, Fun &undo, Fun &redo, int *incomingSegment,
+                                             int durationFrames)
 {
     if (!timeline || !timeline->isClip(outgoingClip) || !timeline->isClip(incomingClip) ||
         !EffectsRepository::get()->exists(outgoingPreset) || !EffectsRepository::get()->exists(incomingPreset)) {
@@ -286,12 +287,22 @@ bool TimelineFunctions::requestCutTransition(const std::shared_ptr<TimelineItemM
     }
     const auto outXml = EffectsRepository::get()->getXml(outgoingPreset);
     const auto inXml = EffectsRepository::get()->getXml(incomingPreset);
-    const int outFrames = outXml.attribute(QStringLiteral("transitionFrames")).toInt();
-    const int inFrames = inXml.attribute(QStringLiteral("transitionFrames")).toInt();
+    int outFrames = outXml.attribute(QStringLiteral("transitionFrames")).toInt();
+    int inFrames = inXml.attribute(QStringLiteral("transitionFrames")).toInt();
     if (outFrames < 1 || inFrames < 1 || outXml.attribute(QStringLiteral("nativePresetVersion")) != QLatin1String("1") ||
         inXml.attribute(QStringLiteral("nativePresetVersion")) != QLatin1String("1") ||
         outXml.attribute(QStringLiteral("transitionRole")) != QLatin1String("out") || inXml.attribute(QStringLiteral("transitionRole")) != QLatin1String("in")) {
         return false;
+    }
+    if (durationFrames > 0) {
+        // Keep the relative timing. If one side is too short, use the other
+        // for the remaining frames without moving the cut or either clip.
+        const int before = timeline->getClipPlaytime(outgoingClip);
+        const int after = timeline->getClipPlaytime(incomingClip);
+        const int total = std::clamp(durationFrames, 2, before + after);
+        const double ratio = double(outFrames) / (double(outFrames) + inFrames);
+        outFrames = std::clamp(qRound(total * ratio), std::max(1, total - after), std::min(before, total - 1));
+        inFrames = total - outFrames;
     }
     Fun localUndo = []() { return true; };
     Fun localRedo = []() { return true; };

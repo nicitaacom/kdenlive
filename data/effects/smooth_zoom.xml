@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE kpartgui>
+<effect xmlns="https://www.kdenlive.org" tag="kdenlive_smooth_zoom" id="smooth_zoom" type="video" requires_in_out="1" unique="1">
+    <name>Zoom and Follow</name>
+    <aliases>Smooth zoom; Zoom in; Zoom out; Follow object; Track object; Push in; Pan and zoom</aliases>
+    <description>Zoom smoothly into a subject and follow its movement. Open Zoom and Follow to set the focus path and timing.</description>
+    <author>Kdenlive</author>
+    <parameter type="constant" name="zoom_percent" min="100" max="1000" default="200" suffix="%">
+        <name>Zoom</name>
+    </parameter>
+    <parameter type="constant" name="in_ms" min="0" max="10000" default="600" suffix=" ms">
+        <name>Zoom in</name>
+    </parameter>
+    <parameter type="constant" name="out_ms" min="0" max="10000" default="600" suffix=" ms">
+        <name>Zoom out</name>
+    </parameter>
+    <parameter type="hidden" name="zoom_first" default="-1"><name>Start frame</name></parameter>
+    <parameter type="hidden" name="zoom_last" default="-1"><name>End frame</name></parameter>
+    <parameter type="hidden" name="focus_path" default="[]"><name>Focus path</name></parameter>
+</effect>

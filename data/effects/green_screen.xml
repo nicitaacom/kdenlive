@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE kpartgui>
+<effect xmlns="https://www.kdenlive.org" tag="kdenlive_green_screen" id="green_screen" type="video" unique="1">
+    <name>Green Screen</name>
+    <aliases>Greenscreen; Blue screen; Chroma key; Key color; Remove background; Despill</aliases>
+    <description>Remove a background color. Open Green Screen to sample the clip, inspect the matte and clean edges.</description>
+    <author>Kdenlive</author>
+    <parameter type="fixedcolor" name="screen_color" default="0x00ff00ff">
+        <name>Screen color</name>
+    </parameter>
+    <parameter type="constant" name="tolerance" min="0" max="100" default="35" suffix="%">
+        <name>Tolerance</name>
+    </parameter>
+    <parameter type="constant" name="softness" min="0" max="100" default="20" suffix="%">
+        <name>Softness</name>
+    </parameter>
+    <parameter type="constant" name="spill" min="0" max="100" default="65" suffix="%">
+        <name>Spill suppression</name>
+    </parameter>
+    <parameter type="constant" name="shrink" min="0" max="100" default="0" suffix="%">
+        <name>Edge cleanup</name>
+    </parameter>
+</effect>

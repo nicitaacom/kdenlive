@@ -12,17 +12,37 @@ Its install prefix is `/home/kali/.local/kdenlive-compact`.
 Changes to the build executable do not update the installed copy automatically.
 
 ```sh
-cmake --build /home/kali/.cache/kdenlive-compact-build --target kdenlive modeltest effectstest --parallel 2
+cmake --build /home/kali/.cache/kdenlive-compact-build --target kdenlive modeltest effectstest subtitlestest test_cliptools cachetest trimmingtest statusbartest test_native_motioncurve --parallel 2
 ```
 
 QML linting runs as part of the `kdenlive` target. Effects and other assets need
 the installed data path; source the build's `prefix.sh` when running build binaries.
 
 ```sh
-. /home/kali/.cache/kdenlive-compact-build/prefix.sh
-export MLT_REPOSITORY=/home/kali/.local/kdenlive-compact/lib/mlt-7
-QT_QPA_PLATFORM=offscreen /home/kali/.cache/kdenlive-compact-build/bin/modeltest '[TrackModel][Audio]'
-QT_QPA_PLATFORM=offscreen /home/kali/.cache/kdenlive-compact-build/bin/effectstest '[Effects]'
+run_isolated_kdenlive_test() (
+    build=/home/kali/.cache/kdenlive-compact-build
+    testdir=$(mktemp -d /tmp/kd-test.XXXXXXXX) || exit 1
+    export HOME="$testdir/home" TMPDIR="$testdir/tmp"
+    export XDG_CONFIG_HOME="$testdir/config" XDG_DATA_HOME="$testdir/data"
+    export XDG_CACHE_HOME="$testdir/cache" XDG_STATE_HOME="$testdir/state"
+    export XDG_RUNTIME_DIR="$testdir/runtime"
+    mkdir -m 700 "$HOME" "$TMPDIR" "$XDG_CONFIG_HOME" "$XDG_DATA_HOME" "$XDG_CACHE_HOME" "$XDG_STATE_HOME" "$XDG_RUNTIME_DIR" || exit 1
+    . "$build/prefix.sh"
+    export MLT_REPOSITORY=/home/kali/.local/kdenlive-compact/lib/mlt-7
+    export QML_IMPORT_PATH="$build/bin" QT_QPA_PLATFORM=offscreen SDL_AUDIODRIVER=dummy
+    program=$1
+    shift
+    cd "$build/tests" || exit 1
+    xvfb-run -a "$build/bin/$program" "$@"
+)
+run_isolated_kdenlive_test modeltest '[TrackModel][Audio]'
+run_isolated_kdenlive_test effectstest '[Effects]'
+run_isolated_kdenlive_test subtitlestest
+run_isolated_kdenlive_test test_cliptools
+run_isolated_kdenlive_test cachetest
+run_isolated_kdenlive_test trimmingtest '[CP]'
+run_isolated_kdenlive_test statusbartest
+run_isolated_kdenlive_test test_native_motioncurve
 ```
 
 After validation, update the local installation with:
@@ -43,6 +63,125 @@ with `pactl load-module module-null-sink sink_name=kdenlive_codex_test`, then la
 test applications with `PULSE_SINK=kdenlive_codex_test SDL_AUDIODRIVER=dummy`.
 Never change the user's default sink, master volume, or running application's
 streams. Rendering to files and decoding PCM do not require speaker playback.
+
+## Timeline, captions and clip tools
+
+The docked **Timeline** tab sits to the left of **Sequence** when the timeline
+has its own panel. Drag or double-click the tab to undock it. Floating panels
+and groups with other tabs keep the standard dock controls. This behavior lives
+in `src/kddocksetup.cpp`, `TimelineTabs` and `Timeline.qml`.
+
+Double-click a video or image clip for **Quick Effects**, or select it on
+the timeline and press **Enter** or **Shift+E**. Press the number shown on
+a tile to open it. Audio clips offer fades and gain. To edit a title, select
+it in the bin or on the timeline and press **Enter**, or double-click it.
+Press **Alt+D** on the timeline to edit a clip's position and duration.
+**Esc** or a click outside closes Quick Effects and the duration popup.
+
+Use **Ctrl+Enter** to apply edits in dialogs with a single primary action.
+**Esc** cancels. **Ctrl+S** shows a checkmark and **Saved** after writing
+the project. Pressing it again shows **Already saved** without pausing playback.
+Save and paste confirmations replace each other immediately. Background progress
+and errors stay visible alongside the latest confirmation.
+
+- Use **Copy image** in a browser, then **Ctrl+V** on the timeline. The
+  still starts at the playhead and uses the default image duration. Opaque
+  pixels cover the video. Transparent areas and margins outside the image
+  show the lower tracks. Kdenlive picks a free visible track at or above the
+  active one, above any footage overlapping the paste, and adds a video track
+  if needed. The timeline reveals the pasted clip and the status bar names
+  the track. **Ctrl+Z** undoes the paste in one step.
+  The PNG stays in `pasted-images` under the project data folder for redo
+  and saved projects. Repeated pastes of the same PNG reuse the bin clip.
+  Copying a link alone does not download the image.
+- **Ctrl+T** opens a new title. Type to create a centered text item or
+  select an item and press **Ctrl+L** to edit it. Use **Ctrl+B**, **Ctrl+I**
+  and **Ctrl+U** for bold, italic and underline. **Reveal** animates letters,
+  words or lines. The time sets the interval between them. **Advanced**
+  contains positioning, rotation, gradients, shadows and detailed timing.
+  Copying and pasting a title gives the pasted title its own bin item.
+  You can copy from the bin to the timeline, within the timeline or within
+  the bin. Bin copies get a number to distinguish them from the original.
+  The timeline shows the topmost non-empty text item, including in older
+  projects with stale bin names. Graphics-only titles use the bin name.
+  Both **Create Title** and **Update Title** show **Ctrl+Enter**.
+- Hover on either side of a video cut for 750 ms to show **+**. The clip
+  and trim handles remain draggable. The effect stack also has **+ Effect**
+  and **+ Transition**. Select either adjacent clip. When both ends have
+  a cut, choose **At start** or **At end**. The **Rotate** tab puts the
+  two camera rotations first. Use **Esc** to return, **Ctrl+F** to search and
+  **Alt+D** to set the total time across both shots from 1 to 5 seconds.
+  Double-click a preset to confirm its duration, or use **Add Transition**
+  to apply the displayed time directly. After adding a camera move, change
+  **Duration** in **Camera Motion** on either side of the cut and press
+  **Apply** or **Enter**. Undo restores both sides together.
+  Camera previews use that duration. The moves pair a short departure with a
+  longer arrival, with mirrored edges, motion blur and color separation.
+  The pairs are in `data/effects/templates/camera_transitions.xml` alongside
+  the numbered presets described in `plans/native-transition-catalog.md`.
+
+Title thumbnails from the bin, timeline and cache share
+`KThumb::renderThumbnail`. MLT's Qt title renderer can race inside
+`QGraphicsItem::setData` when two scenes are drawn at once. The helper
+keeps drawing and releasing those scenes together. A thumbnail job carries
+the source hash so a late result cannot overwrite a more recent edit.
+`cachetest` covers concurrent rendering and late results. For an interactive
+check, open a project with several titles in a fresh test profile, copy a
+title, edit the copy, undo, redo, save and reopen the project.
+
+The clip tools are also available from the clip's context menu and **Tool**.
+Use **Edit** in the effect stack to revisit a tool. Applying an edit creates
+one undo step.
+
+- **Clip Animation** has independent **In** and **Out** presets for effects
+  at opposite ends of a clip. **Combo** enters and immediately returns to
+  the same side. **Fit clip** places the turn halfway through the clip and
+  adjusts when you trim it. Enter seconds per direction for a shorter move.
+  The object stays hidden after the exit. Set the duration to zero to restore
+  **Fit clip**. Older projects use **Fit clip** when both presets and durations
+  match. Select **Separate In and Out** under **Timing** in the effect stack
+  to keep a pause between matching presets.
+  **Left & back** slows down as it enters and levels out from a small
+  clockwise tilt. The exit leans the other way and accelerates later.
+  The other directions mirror these curves. Horizontal slides and
+  whooshes keep the original size. The zoom presets with **Natural**
+  easing pass the resting size and settle back.
+  **Linear** keeps slides and zooms at constant speed. Transparent objects
+  rotate and scale around their visible bounds. Short clips compress the
+  entrances and exits to fit.
+  **R** replays the motion. **½×** slows only the preview.
+  **Alt+1**, **Alt+2** and **Alt+3** switch tabs. **Alt+D** edits the duration.
+  Scroll past the first set of thumbnails for the six camera moves.
+- **Zoom and Follow** opens in **Set focus**. Click the subject at different
+  times for an interpolated camera path, or draw a box and use **Track forward**.
+  Use the marks under the slider to revisit points. Tracking follows position
+  from visible image detail. If the subject disappears or changes substantially,
+  draw a new box or add points manually. **Start here** and **End here** limit
+  the zoom to a section of the clip.
+- **Green Screen** supports a sampled color, automatic edge sampling, green
+  and blue presets. Inspect **Matte** to see what remains. White stays opaque.
+  The checkerboard, black and white backdrops only affect the dialog preview.
+- **Add Captions** (**Ctrl+Shift+T**) accepts one line per caption, short phrases or a multiline
+  caption. Fit the text to a clip or zone, or start at the playhead with a
+  fixed time per caption. Press **Ctrl+Enter** in the text box to apply.
+  Existing subtitles can use **Animate** in the subtitle panel or **Edit and
+  Animate Captions** on the timeline. Appearance can be applied to a selection
+  or a whole layer. The subtitle track retains editable text and timing.
+
+`src/cliptools/` contains the editors and the shared image operations. The
+effect definitions in `data/effects/` and the MLT module containing
+`src/nativeeffects/filter_cliptools.cpp` are installed together. New screen
+keys precede zoom, and zoom precedes clip animation. Editing an existing
+effect respects its stack position. Focus points use source frames so trimming
+the clip preserves the target path. `test_cliptools` exercises the native
+filter callbacks with transparent images, trimmed ranges and moving subjects.
+
+Caption appearance is stored in `SubtitleEvent`. The ASS file includes
+standard override tags for rendering and a versioned comment for editing.
+Keep the project's subtitle file with the project. SRT carries plain text
+and timing. Render visible subtitles into the video to retain animation.
+`subtitlestest` covers text splitting, frame allocation, undo, ASS round trips
+and SRT exports.
 
 ## Timeline track headers and audio gain
 

@@ -45,6 +45,7 @@
 #include "timeline2/view/dialogs/trackdialog.h"
 #include "timeline2/view/previewmanager.h"
 #include "timeline2/view/timelinewidget.h"
+#include "cliptools/cliptool.h"
 #include "transitions/transitionsrepository.hpp"
 #include "utils/thumbnailcache.hpp"
 
@@ -55,8 +56,10 @@
 #include <KStandardGuiItem>
 #include <KUrlRequesterDialog>
 #include <QClipboard>
+#include <QCursor>
 #include <QFontDatabase>
 #include <QJsonArray>
+#include <QMenu>
 #include <QQuickItem>
 #include <QtMath>
 
@@ -3984,8 +3987,9 @@ void TimelineController::addEffectToClip(const QString &assetId, int clipId)
     if (m_model->addClipEffect(clipId, assetId).isEmpty()) {
         return;
     }
-    if (assetId == QLatin1String("qtblend")) {
-        // Transform's on-monitor handles need the selected clip visible at the playhead.
+    if (assetId == QLatin1String("qtblend") || assetId == QLatin1String("blur_area") || assetId == QLatin1String("blur_moving_object") ||
+        assetId == QLatin1String("blur_full")) {
+        // Make the affected image and any on-monitor handles immediately visible.
         pCore->monitorManager()->focusProjectMonitor();
         const int in = m_model->getClipPosition(clipId);
         const int out = in + m_model->getClipPlaytime(clipId);
@@ -4526,6 +4530,43 @@ void TimelineController::pasteEffects(int targetId)
     } else {
         pCore->displayMessage(i18n("Cannot paste effect on selected clip"), ErrorMessage, 500);
         undo();
+    }
+}
+
+void TimelineController::activateClip(int clipId)
+{
+    const bool fromSelection = clipId < 0;
+    if (fromSelection) {
+        clipId = getMainSelectedClip();
+    }
+    if (!m_model->isClip(clipId)) {
+        return;
+    }
+    switch (m_model->getClipPtr(clipId)->clipType()) {
+    case ClipType::Timeline:
+        focusTimelineSequence(clipId);
+        break;
+    case ClipType::Text:
+    case ClipType::TextTemplate:
+        editTitleClip(clipId);
+        break;
+    case ClipType::Animation:
+        editAnimationClip(clipId);
+        break;
+    default:
+        showQuickEffects(fromSelection ? -1 : clipId);
+        break;
+    }
+}
+
+void TimelineController::showQuickEffects(int clipId)
+{
+    auto *timeline = pCore->window()->getCurrentTimeline();
+    if (timeline && timeline->controller() == this) {
+        ClipTools::showQuickEffects(timeline, clipId);
+        if (!pCore->window()->assetPanel()->isAncestorOf(QApplication::focusWidget())) {
+            Q_EMIT regainFocus();
+        }
     }
 }
 
@@ -6007,6 +6048,63 @@ bool TimelineController::canAddCutTransition(int incomingClipId) const
            m_model->getClipPosition(outgoing) + m_model->getClipPlaytime(outgoing) == cut;
 }
 
+QList<int> TimelineController::transitionCuts(int clipId) const
+{
+    QList<int> cuts;
+    if (!m_model || !m_model->isClip(clipId)) {
+        return cuts;
+    }
+    const int track = m_model->getClipTrackId(clipId);
+    if (track < 0 || m_model->isAudioTrack(track) || m_model->trackIsLocked(track)) {
+        return cuts;
+    }
+    if (canAddCutTransition(clipId)) {
+        cuts << clipId;
+    }
+    const int end = m_model->getClipPosition(clipId) + m_model->getClipPlaytime(clipId);
+    const int next = m_model->getClipByPosition(track, end);
+    if (canAddCutTransition(next) && m_model->getClipPosition(next) == end) {
+        cuts << next;
+    }
+    return cuts;
+}
+
+int TimelineController::cutTransitionAt(int trackId, double frame, double tolerance) const
+{
+    if (!m_model || !m_model->isTrack(trackId) || frame < 0) {
+        return -1;
+    }
+    int nearest = -1;
+    for (const int incoming : transitionCuts(m_model->getClipByPosition(trackId, int(frame)))) {
+        const double distance = std::abs(m_model->getClipPosition(incoming) - frame);
+        if (distance <= tolerance) {
+            nearest = incoming;
+            tolerance = distance;
+        }
+    }
+    return nearest;
+}
+
+void TimelineController::chooseClipTransition(int clipId)
+{
+    const auto cuts = transitionCuts(clipId);
+    if (cuts.isEmpty()) {
+        pCore->window()->assetPanel()->showCutTransitions({}, QString());
+        pCore->window()->raiseCutTransitionStack();
+    } else if (cuts.size() == 1) {
+        chooseCutTransition(cuts.first());
+    } else {
+        auto *menu = new QMenu(pCore->window());
+        menu->setAttribute(Qt::WA_DeleteOnClose);
+        for (const int incoming : cuts) {
+            const auto time = timecode(m_model->getClipPosition(incoming));
+            menu->addAction(incoming == clipId ? i18n("At start · %1", time) : i18n("At end · %1", time), this,
+                            [this, incoming] { chooseCutTransition(incoming); });
+        }
+        menu->popup(QCursor::pos());
+    }
+}
+
 void TimelineController::chooseCutTransition(int incomingClipId)
 {
     if (!canAddCutTransition(incomingClipId)) {
@@ -6017,8 +6115,8 @@ void TimelineController::chooseCutTransition(int incomingClipId)
     const int outgoingClipId = m_model->getTrackById_const(trackId)->getClipByPosition(cut - 1);
     const QUuid sequence = m_model->uuid();
     QPointer<TimelineController> self(this);
-    pCore->window()->assetPanel()->showCutTransitions([self, sequence, trackId, cut, outgoingClipId, incomingClipId](const QString &outgoingId,
-                                                                                                                   const QString &incomingId) {
+    pCore->window()->assetPanel()->showCutTransitions([self, sequence, trackId, cut, outgoingClipId, incomingClipId](
+                                                          const QString &outgoingId, const QString &incomingId, int durationFrames) {
         if (!self || !self->m_model || self->m_model->uuid() != sequence || !self->canAddCutTransition(incomingClipId) ||
             self->m_model->getClipPosition(incomingClipId) != cut ||
             self->m_model->getTrackById_const(trackId)->getClipByPosition(cut - 1) != outgoingClipId) {
@@ -6028,7 +6126,8 @@ void TimelineController::chooseCutTransition(int incomingClipId)
         Fun undo = []() { return true; };
         Fun redo = []() { return true; };
         int inSegment = -1;
-        if (!TimelineFunctions::requestCutTransition(self->m_model, outgoingClipId, incomingClipId, outgoingId, incomingId, undo, redo, &inSegment)) {
+        if (!TimelineFunctions::requestCutTransition(self->m_model, outgoingClipId, incomingClipId, outgoingId, incomingId, undo, redo, &inSegment,
+                                                       durationFrames)) {
             pCore->displayMessage(i18n("Could not add the transition at this cut."), ErrorMessage);
             return;
         }
@@ -6036,7 +6135,7 @@ void TimelineController::chooseCutTransition(int incomingClipId)
         self->showAsset(inSegment);
         pCore->window()->raiseCutTransitionStack();
         pCore->monitorManager()->refreshProjectMonitor(true);
-    });
+    }, timecode(cut));
     pCore->window()->raiseCutTransitionStack();
 }
 

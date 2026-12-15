@@ -62,17 +62,20 @@ inline double animatedAt(const FilterCurveContext &context, const char *name, do
     const int upper = std::min(context.filterIn + context.eventFrames - 1, lower + 1);
     const double fraction = position - std::floor(position);
     const double first = mlt_properties_anim_get_double(context.properties, name, lower, context.animationLength);
+    if (upper == lower || fraction == 0) {
+        return first;
+    }
     const double second = mlt_properties_anim_get_double(context.properties, name, upper, context.animationLength);
     return first + (second - first) * fraction;
 }
 
 inline double sourceAt(const FilterCurveContext &context, const char *name, double time)
 {
-    const double fallback = animatedAt(context, name, time);
     const auto found = context.curves.constFind(QByteArray(name));
-    return found == context.curves.cend()
-               ? fallback
-               : evaluateEventCurve(found.value(), time, fallback, context.curveStart, context.curveEnd);
+    if (found != context.curves.cend() && !found->isEmpty() && std::isfinite(time)) {
+        return evaluateEventCurve(found.value(), time, 0., context.curveStart, context.curveEnd);
+    }
+    return animatedAt(context, name, time);
 }
 
 inline double adjustedAt(const FilterCurveContext &context, const char *name, double time,
@@ -90,15 +93,17 @@ inline double frameParameter(mlt_properties properties, const Curves &curves, co
                              double adjustmentDefault, bool multiply)
 {
     const QByteArray key(name);
-    const double fallback = mlt_properties_anim_get_double(properties, name, position, animationLength);
     const auto found = curves.constFind(key);
-    const double eventStart = mlt_properties_get(properties, "native_curve_start")
-                                  ? mlt_properties_get_double(properties, "native_curve_start") : 0.0;
-    const double eventEnd = mlt_properties_get(properties, "native_curve_end")
-                                ? mlt_properties_get_double(properties, "native_curve_end") : 1.0;
-    const double base = found == curves.cend()
-                            ? fallback
-                            : evaluateEventCurve(found.value(), progress, fallback, eventStart, eventEnd);
+    double base;
+    if (found != curves.cend() && !found->isEmpty() && std::isfinite(progress)) {
+        const double eventStart = mlt_properties_get(properties, "native_curve_start")
+                                      ? mlt_properties_get_double(properties, "native_curve_start") : 0.0;
+        const double eventEnd = mlt_properties_get(properties, "native_curve_end")
+                                    ? mlt_properties_get_double(properties, "native_curve_end") : 1.0;
+        base = evaluateEventCurve(found.value(), progress, 0., eventStart, eventEnd);
+    } else {
+        base = mlt_properties_anim_get_double(properties, name, position, animationLength);
+    }
     const QByteArray adjustmentName = key + "_adjust";
     const double adjustment = mlt_properties_get(properties, adjustmentName.constData())
                                   ? mlt_properties_anim_get_double(properties, adjustmentName.constData(), position, animationLength)

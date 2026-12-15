@@ -60,6 +60,9 @@ public:
     /** @brief Function that parses through a subtitle file */
     bool addSubtitle(int id, std::pair<int, GenTime> start, const SubtitleEvent &event, bool temporary = false, bool updateFilter = true);
     bool addSubtitle(std::pair<int, GenTime> start, const SubtitleEvent &event, Fun &undo, Fun &redo, bool updateFilter = true);
+    /** Insert consecutive captions or update existing events as a single undo operation. */
+    bool addCaptions(int layer, const QList<std::pair<GenTime, SubtitleEvent>> &captions);
+    bool editCaptions(const QMap<int, SubtitleEvent> &captions);
     /** @brief Return model data item according to the role passed */
     QVariant data(const QModelIndex &index, int role) const override;
     QHash<int, QByteArray> roleNames() const override; // override the same function of QAbstractListModel

@@ -8,15 +8,22 @@
 #include "doc/docundostack.hpp"
 #include "doc/kdenlivedoc.h"
 
+#include "cliptools/animationpanel.h"
+#include "cliptools/clipparameters.h"
+#include "cliptools/transitionduration.h"
 #include "core.h"
 #include "effects/effectsrepository.hpp"
 #include "effects/effectstack/model/effectitemmodel.hpp"
 #include "effects/effectstack/model/effectstackmodel.hpp"
 #include "effects/effectstack/model/nativepresetanimation.hpp"
+#include "timeline2/view/timelinecontroller.h"
 
+#include <QAbstractButton>
+#include <QDoubleSpinBox>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <QTabBar>
 
 QString anEffect;
 TEST_CASE("Effects stack", "[Effects]")
@@ -58,6 +65,35 @@ TEST_CASE("Effects stack", "[Effects]")
 
     REQUIRE(!anEffect.isEmpty());
 
+    SECTION("Either side of a video cut identifies the same transition")
+    {
+        TimelineController controller(nullptr);
+        controller.setModel(timeline);
+        const int cut = timeline->getClipPosition(cid1) + timeline->getClipPlaytime(cid1);
+        int next;
+        REQUIRE(timeline->requestClipInsertion(binId, tid1, cut, next));
+        CHECK(controller.transitionCuts(cid1) == QList<int>{next});
+        CHECK(controller.transitionCuts(next) == QList<int>{next});
+        CHECK(controller.cutTransitionAt(tid1, cut - .5, 1.) == next);
+        CHECK(controller.cutTransitionAt(tid1, cut, 1.) == next);
+        CHECK(controller.cutTransitionAt(tid1, cut + .5, 1.) == next);
+        CHECK(controller.cutTransitionAt(tid1, cut + 2., 1.) == -1);
+        CHECK(controller.cutTransitionAt(-1, cut, 1.) == -1);
+        timeline->setTrackLockedState(tid1, true);
+        CHECK(controller.cutTransitionAt(tid1, cut, 1.) == -1);
+        timeline->setTrackLockedState(tid1, false);
+        const int end = cut + timeline->getClipPlaytime(next);
+        int last;
+        REQUIRE(timeline->requestClipInsertion(binId, tid1, end, last));
+        const QList<int> both{next, last};
+        CHECK(controller.transitionCuts(next) == both);
+        CHECK(controller.cutTransitionAt(tid1, cut + .5, end - cut) == next);
+        CHECK(controller.cutTransitionAt(tid1, end - .5, end - cut) == last);
+        REQUIRE(timeline->requestClipMove(next, tid1, end + timeline->getClipPlaytime(last) + 1));
+        CHECK(controller.transitionCuts(next).isEmpty());
+        CHECK(controller.cutTransitionAt(tid1, cut, 1.) == -1);
+    }
+
     SECTION("Paired native transition fits the cut and undoes atomically")
     {
         const int cut = 100 + timeline->getClipPlaytime(cid1);
@@ -87,6 +123,137 @@ TEST_CASE("Effects stack", "[Effects]")
         CHECK(timeline->getClipPlaytime(timeline->getClipByPosition(tid1, cut - 1)) == 15);
         CHECK(timeline->getClipPlaytime(timeline->getClipByPosition(tid1, cut)) == 15);
         CHECK(timeline->getClipEffectStackModel(timeline->getClipByPosition(tid1, cut))->rowCount() == 2);
+    }
+
+    SECTION("Camera transitions preserve the cut and scale both halves to the requested duration")
+    {
+        const QString outId = QStringLiteral("camera.pan-left.out");
+        const QString inId = QStringLiteral("camera.pan-left.in");
+        const auto catalog = EffectsRepository::get()->cutTransitions();
+        REQUIRE(catalog.size() > 6);
+        CHECK(catalog[0].outgoingId == outId);
+        CHECK(catalog[0].incomingId == inId);
+        CHECK(catalog[0].frames == 33);
+        CHECK(catalog[2].frames == 34);
+        CHECK(catalog[4].frames == 27);
+        CHECK(catalog[6].camera == 0);
+        for (const auto &name : {"pan-left", "pan-right", "pan-up", "pan-down", "rotate-left", "rotate-right"}) {
+            for (const auto &half : {"in", "out"}) {
+                const auto id = QStringLiteral("camera.%1.%2").arg(QLatin1String(name), QLatin1String(half));
+                REQUIRE(EffectsRepository::get()->exists(id));
+                REQUIRE(EffectsRepository::get()->isGroup(id));
+            }
+        }
+        const int cut = 100 + timeline->getClipPlaytime(cid1);
+        int incoming;
+        REQUIRE(timeline->requestClipInsertion(binId, tid1, cut, incoming));
+        REQUIRE(timeline->getClipPlaytime(incoming) >= 16);
+        Fun undo = [] { return true; };
+        Fun redo = [] { return true; };
+        int right = -1;
+        REQUIRE(TimelineFunctions::requestCutTransition(timeline, cid1, incoming, outId, inId, undo, redo, &right, 20));
+        const int left = timeline->getClipByPosition(tid1, cut - 1);
+        CHECK(timeline->getClipPosition(right) == cut);
+        CHECK(timeline->getClipPlaytime(left) == 5);
+        CHECK(timeline->getClipPlaytime(right) == 15);
+        for (int id : {left, right}) {
+            const auto stack = timeline->getClipEffectStackModel(id);
+            REQUIRE(stack->rowCount() == 1);
+            const auto camera = std::static_pointer_cast<EffectItemModel>(stack->getEffectStackRow(0));
+            CHECK(camera->getAssetId() == QStringLiteral("kdenlive_camera_motion"));
+            CHECK(camera->filter().get_int("camera_preset") == 15);
+            CHECK(camera->filter().get_int("native_event_frames") == timeline->getClipPlaytime(id));
+            CHECK(QString::fromUtf8(camera->filter().get("native_event_role")) == (id == left ? QStringLiteral("outgoing") : QStringLiteral("incoming")));
+        }
+        {
+            const auto stack = timeline->getClipEffectStackModel(right);
+            const auto camera = std::static_pointer_cast<EffectItemModel>(stack->getEffectStackRow(0));
+            int modelChanges = 0, childChanges = 0;
+            QObject observer;
+            QObject::connect(camera.get(), &AssetParameterModel::modelChanged, &observer, [&] {
+                ++modelChanges;
+                CHECK(camera->getOwnerId().type == KdenliveObjectType::TimelineClip);
+            });
+            QObject::connect(camera.get(), &AssetParameterModel::updateChildren, &observer, [&](const QStringList &names) {
+                ++childChanges;
+                CHECK(names.size() == 2);
+                CHECK(camera->filter().get_int("motion_blur") == 75);
+                CHECK(camera->filter().get_int("color_split") == 25);
+            });
+            camera->setParameters({{QStringLiteral("motion_blur"), 75}, {QStringLiteral("color_split"), 25}}, false);
+            CHECK(modelChanges == 1);
+            CHECK(childChanges == 1);
+        }
+        pCore->pushUndo(undo, redo, QStringLiteral("Camera pan"));
+        undoStack->undo();
+        CHECK(timeline->getClipByPosition(tid1, cut - 1) == cid1);
+        CHECK(timeline->getClipByPosition(tid1, cut) == incoming);
+        CHECK(timeline->getClipEffectStackModel(incoming)->rowCount() == 0);
+        undoStack->redo();
+        CHECK(timeline->getClipPlaytime(timeline->getClipByPosition(tid1, cut - 1)) == 5);
+        CHECK(timeline->getClipPlaytime(timeline->getClipByPosition(tid1, cut)) == 15);
+    }
+
+    SECTION("Edit Camera Motion from either side in a single undo step")
+    {
+        using namespace ClipTools;
+        const QString source = KdenliveTests::createProducer(pCore->getProjectProfile(), "blue", binModel, 320);
+        int first, second;
+        REQUIRE(timeline->requestClipInsertion(source, tid1, 1000, first));
+        const int cut = 1000 + timeline->getClipPlaytime(first);
+        REQUIRE(timeline->requestClipInsertion(source, tid1, cut, second));
+        const int end = cut + timeline->getClipPlaytime(second);
+        Fun undo = [] { return true; };
+        Fun redo = [] { return true; };
+        int right;
+        REQUIRE(TimelineFunctions::requestCutTransition(timeline, first, second, QStringLiteral("camera.pan-left.out"),
+                                                       QStringLiteral("camera.pan-left.in"), undo, redo, &right, 60));
+        pCore->pushUndo(undo, redo, QStringLiteral("Add pan"));
+        const int left = timeline->getClipByPosition(tid1, cut - 1);
+        const int tail = timeline->getClipByPosition(tid1, end - 1);
+        auto out = std::static_pointer_cast<EffectItemModel>(timeline->getClipEffectStack(left)->getEffectStackRow(0));
+        auto in = std::static_pointer_cast<EffectItemModel>(timeline->getClipEffectStack(right)->getEffectStackRow(0));
+        REQUIRE(cameraDurationFrames(in) == 60);
+        const int start = undoStack->index();
+        REQUIRE(setCameraDurationFrames(in, 120));
+        CHECK(undoStack->index() == start + 1);
+        CHECK(cameraDurationFrames(out) == 120);
+        CHECK(timeline->getClipPlaytime(left) == 29);
+        CHECK(timeline->getClipPlaytime(right) == 91);
+        CHECK(timeline->getClipPosition(right) == cut);
+        CHECK(timeline->getClipPosition(first) == 1000);
+        CHECK(timeline->getClipPosition(tail) + timeline->getClipPlaytime(tail) == end);
+        CHECK(timeline->getClipIn(right) == 0);
+        CHECK(timeline->getClipIn(tail) == 91);
+        CHECK(timeline->checkConsistency());
+        undoStack->undo();
+        CHECK(cameraDurationFrames(in) == 60);
+        undoStack->redo();
+        CHECK(cameraDurationFrames(out) == 120);
+        REQUIRE(setCameraDurationFrames(out, 75));
+        CHECK(cameraDurationFrames(in) == 75);
+        CHECK(timeline->getClipPosition(right) == cut);
+        CHECK(timeline->checkConsistency());
+        CHECK_FALSE(setCameraDurationFrames(in, 1));
+        CHECK_FALSE(setCameraDurationFrames(in, 2000));
+        CHECK(cameraDurationFrames(in) == 75);
+    }
+
+    SECTION("An extremely short incoming shot borrows time from the outgoing shot")
+    {
+        const int cut = 100 + timeline->getClipPlaytime(cid1);
+        int incoming;
+        REQUIRE(timeline->requestClipInsertion(binId, tid1, cut, incoming));
+        REQUIRE(timeline->requestItemResize(incoming, 3, true) == 3);
+        Fun undo = [] { return true; };
+        Fun redo = [] { return true; };
+        int right = -1;
+        REQUIRE(TimelineFunctions::requestCutTransition(timeline, cid1, incoming, QStringLiteral("camera.pan-up.out"),
+                                                       QStringLiteral("camera.pan-up.in"), undo, redo, &right, 14));
+        CHECK(timeline->getClipPlaytime(right) == 3);
+        CHECK(timeline->getClipPlaytime(timeline->getClipByPosition(tid1, cut - 1)) == 11);
+        CHECK(timeline->getClipPosition(right) == cut);
+        REQUIRE(undo());
     }
 
     SECTION("Paired native transition supports different outgoing and incoming durations")
@@ -129,6 +296,51 @@ TEST_CASE("Effects stack", "[Effects]")
         undoStack->undo();
         REQUIRE(model->checkConsistency());
         REQUIRE(model->rowCount() == 1);
+    }
+
+    SECTION("Fitted Combo follows the timeline through trims and undo")
+    {
+        using namespace ClipTools;
+        const auto stack = timeline->getClipEffectStackModel(cid1);
+        const int length = timeline->getClipPlaytime(cid1);
+        REQUIRE(length > 15);
+        REQUIRE(stack->appendEffect(QStringLiteral("clip_animation"), true));
+        REQUIRE(stack->rowCount() == 1);
+        const auto effect = std::static_pointer_cast<EffectItemModel>(stack->getEffectStackRow(0));
+        REQUIRE(effect->getParamIndexFromName(QStringLiteral("animation_timing")).isValid());
+        effect->setParameters({{QStringLiteral("preset_in"), int(Preset::Right)}, {QStringLiteral("preset_out"), int(Preset::Right)},
+                               {QStringLiteral("animation_timing"), int(AnimationTiming::FitClip)}}, false);
+        auto checkTurn = [&](int expected) {
+            const int count = effect->filter().get_out() - effect->filter().get_in() + 1;
+            REQUIRE(count == expected);
+            const auto animation = readAnimation(effect->filter().get_properties());
+            REQUIRE(animation.timing == AnimationTiming::FitClip);
+            const int turn = (expected - 1) / 2;
+            CHECK(motionAt(animation, turn, count, 25.).preset == Preset::None);
+            CHECK(motionAt(animation, turn + 1, count, 25.).outgoing);
+        };
+        checkTurn(length);
+        REQUIRE(timeline->requestItemResize(cid1, 15, true) == 15);
+        checkTurn(15);
+        undoStack->undo();
+        checkTurn(length);
+        undoStack->redo();
+        checkTurn(15);
+    }
+
+    SECTION("Quick Effects blur covers the whole image")
+    {
+        REQUIRE(model->appendEffect(QStringLiteral("blur_full"), true));
+        REQUIRE(model->rowCount() == 1);
+        const auto effect = std::static_pointer_cast<EffectItemModel>(model->getEffectStackRow(0));
+        CHECK(effect->getAssetId() == QLatin1String("blur_full"));
+        CHECK(effect->getAssetMltService() == QLatin1String("kdenlive_region_blur"));
+        CHECK(effect->filter().get_int("region_full_frame") == 1);
+        CHECK(effect->getParamIndexFromName(QStringLiteral("region_strength")).isValid());
+        CHECK_FALSE(effect->getParamIndexFromName(QStringLiteral("region_rect")).isValid());
+        REQUIRE(model->checkConsistency());
+        undoStack->undo();
+        REQUIRE(model->rowCount() == 0);
     }
 
     SECTION("New blur has an editable area in one undoable effect")
@@ -483,6 +695,46 @@ TEST_CASE("Effects stack", "[Effects]")
     timeline.reset();
     clip.reset();
     pCore->projectManager()->closeCurrentDocument(false, false);
+}
+
+TEST_CASE("Clip Animation keeps Combo and standalone durations distinct", "[Effects]")
+{
+    using namespace ClipTools;
+    Animation animation{Preset::None, Preset::None};
+    AnimationPanel panel(animation, 125, 25., AnimationPanel::Combo);
+    auto *duration = panel.findChild<QDoubleSpinBox *>();
+    auto *tabs = panel.findChild<QTabBar *>(QStringLiteral("animationTabs"));
+    auto *left = panel.findChild<QAbstractButton *>(QStringLiteral("preset_%1").arg(int(Preset::Left)));
+    REQUIRE(duration);
+    REQUIRE(tabs);
+    REQUIRE(left);
+    REQUIRE(panel.currentTab() == AnimationPanel::Combo);
+    left->click();
+    CHECK(animation.timing == AnimationTiming::FitClip);
+    CHECK(motionRange(animation, 125, 25.).inEnd == 62);
+    duration->setValue(.68);
+    CHECK(animation.timing == AnimationTiming::PerSide);
+    CHECK(motionRange(animation, 125, 25.).outEnd == 34);
+    tabs->setCurrentIndex(AnimationPanel::In);
+    tabs->setCurrentIndex(AnimationPanel::Out);
+    tabs->setCurrentIndex(AnimationPanel::Combo);
+    CHECK(duration->value() == Approx(.68));
+    CHECK(animation.timing == AnimationTiming::PerSide);
+    duration->setValue(0.);
+    CHECK(animation.timing == AnimationTiming::FitClip);
+    tabs->setCurrentIndex(AnimationPanel::In);
+    duration->setValue(.68);
+    tabs->setCurrentIndex(AnimationPanel::Out);
+    duration->setValue(.68);
+    tabs->setCurrentIndex(AnimationPanel::Combo);
+    CHECK_FALSE(left->isChecked());
+    CHECK(animation.effectiveTiming() == AnimationTiming::Separate);
+    CHECK(motionRange(animation, 125, 25.).outStart == 107);
+    left->click();
+    CHECK(animation.effectiveTiming() == AnimationTiming::FitClip);
+    panel.reset();
+    CHECK(animation.in == Preset::None);
+    CHECK(animation.out == Preset::None);
 }
 
 TEST_CASE("Native transition adjustment curves fit inclusive event frames", "[Effects]")

@@ -10,11 +10,13 @@
 #include "assets/view/widgets/colorwheel.h"
 
 #include "assets/view/widgets/keyframecontainer.hpp"
+#include "cliptools/cliptool.h"
 #include "core.h"
 #include "effects/effectsrepository.hpp"
 #include "effects/effectstack/model/effectitemmodel.hpp"
 #include "filefilter.h"
 #include "kdenlivesettings.h"
+#include "mainwindow.h"
 #include "monitor/monitor.h"
 #include "utils/colorcontrast.h"
 #include "utils/qstringutils.h"
@@ -84,6 +86,22 @@ CollapsibleEffectView::CollapsibleEffectView(const QString &effectName, const st
     title->setTextElideMode(Qt::ElideRight);
     title->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
     l->insertWidget(1, title, 1);
+    const auto owner = effectModel->getOwnerId();
+    if (owner.type == KdenliveObjectType::TimelineClip &&
+        (effectId == ClipTools::AnimationId || effectId == ClipTools::ZoomId || effectId == ClipTools::ScreenId)) {
+        auto *edit = new QToolButton(frame);
+        edit->setIcon(QIcon::fromTheme(QStringLiteral("document-edit")));
+        edit->setText(i18n("Edit…"));
+        edit->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
+        edit->setAutoRaise(true);
+        edit->setToolTip(i18n("Open %1 with clip preview", effectName));
+        l->insertWidget(2, edit);
+        connect(edit, &QToolButton::clicked, this, [owner, effectId] {
+            if (owner.uuid == pCore->currentTimelineId()) {
+                ClipTools::openEditor(pCore->window()->getCurrentTimeline(), effectId, owner.itemId);
+            }
+        });
+    }
 
     updateGroupedInstances();
 

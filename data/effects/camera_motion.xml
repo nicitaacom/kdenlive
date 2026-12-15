@@ -1,0 +1,26 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE kpartgui>
+<effect xmlns="https://www.kdenlive.org" tag="kdenlive_camera_motion" id="kdenlive_camera_motion" type="video" requires_in_out="1">
+    <name>Camera Motion</name>
+    <aliases>Pan; Rotate; Roll; Whip; Camera transition</aliases>
+    <description>Pan or roll into a shot, then settle. For a two-shot move, choose a camera transition at the cut.</description>
+    <author>Kdenlive</author>
+    <parameter type="list" name="camera_preset" default="15" paramlist="15;16;17;18;19;20">
+        <name>Camera move</name>
+        <paramlistdisplay>Pan left,Pan right,Pan up,Pan down,Rotate right,Rotate left</paramlistdisplay>
+    </parameter>
+    <parameter type="constant" name="motion_blur" min="0" max="200" default="100" suffix="%">
+        <name>Motion blur</name>
+    </parameter>
+    <parameter type="constant" name="color_split" min="0" max="200" default="100" suffix="%">
+        <name>Color separation</name>
+    </parameter>
+    <parameter type="fixed" name="native_nominal_frames" default="0" />
+    <parameter type="fixed" name="native_event_frames" default="0" />
+    <parameter type="fixed" name="native_curve_start" default="0" />
+    <parameter type="fixed" name="native_curve_end" default="1" />
+    <parameter type="fixed" name="native_event_role" default="incoming" />
+    <parameter type="fixed" name="native_fit_version" default="0" />
+    <parameter type="fixed" name="native_preset_id" default="" />
+    <parameter type="fixed" name="native_preset_schema_version" default="0" />
+</effect>

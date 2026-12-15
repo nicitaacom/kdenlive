@@ -12,6 +12,7 @@
 #include "bin/model/markersortmodel.h"
 #include "bin/model/subtitlemodel.hpp"
 #include "capture/mediacapture.h"
+#include "cliptools/cliptool.h"
 
 #include "core.h"
 #include "doc/kdenlivedoc.h"
@@ -26,6 +27,7 @@
 
 #include <QAction>
 #include <QActionGroup>
+#include <QApplication>
 #include <QFontDatabase>
 #include <QMenu>
 #include <QQmlContext>
@@ -34,6 +36,7 @@
 #include <QSortFilterProxyModel>
 #include <QTimer>
 #include <QUuid>
+#include <utility>
 
 const int TimelineWidget::comboScale[] = {1, 2, 4, 8, 15, 30, 50, 75, 100, 150, 200, 300, 500, 800, 1000, 1500, 2000, 3000, 6000, 15000, 30000};
 
@@ -109,6 +112,20 @@ void TimelineWidget::setTimelineMenu(QMenu *clipMenu, QMenu *compositionMenu, QM
     QList<QAction *> cActions = clipMenu->actions();
     for (auto &a : cActions) {
         m_timelineClipMenu->addAction(a);
+        if (a->objectName() == QLatin1String("duplicate_timeline_clip")) {
+            // Menu actions must target the clicked clip, even in a linked or multiple selection.
+            for (const auto &id : {ClipTools::AnimationId, ClipTools::ZoomId, ClipTools::ScreenId}) {
+                auto *source = pCore->window()->actionCollection()->action(QStringLiteral("edit_") + id);
+                auto *action = m_timelineClipMenu->addAction(source->icon(), source->text(), this, [this, id] {
+                    ClipTools::openEditor(this, id, m_favEffects->property("clipId").toInt());
+                });
+                action->setProperty("videoClipTool", true);
+            }
+            auto *captions = pCore->window()->actionCollection()->action(QStringLiteral("add_captions"));
+            m_timelineClipMenu->addAction(captions->icon(), captions->text(), this, [this] {
+                ClipTools::openCaptions(this, m_favEffects->property("clipId").toInt());
+            });
+        }
     }
     m_timelineCompositionMenu = new QMenu(this);
     cActions = compositionMenu->actions();
@@ -218,15 +235,30 @@ void TimelineWidget::mousePressEvent(QMouseEvent *event)
     setFocus(Qt::MouseFocusReason);
     Q_EMIT focusProjectMonitor();
     m_clickPos = event->globalPosition().toPoint();
+    m_transitionTarget = event->button() == Qt::LeftButton && event->modifiers() == Qt::NoModifier && rootObject()
+                             ? rootObject()->property("hoveredTransition").toInt() : -1;
     QQuickWidget::mousePressEvent(event);
 }
 
 void TimelineWidget::mouseMoveEvent(QMouseEvent *event)
 {
+    if (m_transitionTarget >= 0 && (event->globalPosition().toPoint() - m_clickPos).manhattanLength() >= QApplication::startDragDistance()) {
+        m_transitionTarget = -1;
+    }
     if (isEnabled()) {
         emitMousePos(timelineController.timelineMouseOffset());
     }
     QQuickWidget::mouseMoveEvent(event);
+}
+
+void TimelineWidget::mouseReleaseEvent(QMouseEvent *event)
+{
+    const int incoming = std::exchange(m_transitionTarget, -1);
+    QQuickWidget::mouseReleaseEvent(event);
+    if (incoming >= 0 && event->button() == Qt::LeftButton &&
+        (event->globalPosition().toPoint() - m_clickPos).manhattanLength() < QApplication::startDragDistance()) {
+        timelineController.chooseCutTransition(incoming);
+    }
 }
 
 void TimelineWidget::showClipMenu(int cid)
@@ -240,6 +272,11 @@ void TimelineWidget::showClipMenu(int cid)
         isAudioTrack = model()->isAudioTrack(tid);
     }
     m_favCompositions->setEnabled(!isAudioTrack);
+    for (auto *action : m_timelineClipMenu->actions()) {
+        if (action->property("videoClipTool").toBool()) {
+            action->setVisible(!isAudioTrack);
+        }
+    }
     for (auto ac : std::as_const(effects)) {
         const QString &id = ac->data().toString();
         if (EffectsRepository::get()->isAudioEffect(id) != isAudioTrack) {

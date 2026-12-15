@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE kpartgui>
+<effect xmlns="https://www.kdenlive.org" tag="kdenlive_region_blur" id="blur_full" type="video">
+    <name>Blur Entire Image</name>
+    <description>Soften or pixelate the entire image. Use keyframes to vary the strength over time.</description>
+    <author>Kdenlive</author>
+    <parameter type="list" name="region_mode" default="0" paramlist="0;1">
+        <name>Blur mode</name>
+        <paramlistdisplay>Gaussian blur,Pixelation</paramlistdisplay>
+    </parameter>
+    <parameter type="animated" name="region_strength" min="1" max="200" default="24">
+        <name>Strength</name>
+    </parameter>
+    <parameter type="fixed" name="region_full_frame" value="1" default="1" />
+    <parameter type="fixed" name="region_filter" value="avfilter.gblur" default="avfilter.gblur" />
+</effect>

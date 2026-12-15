@@ -68,8 +68,6 @@ AssetParameterModel::AssetParameterModel(std::unique_ptr<Mlt::Properties> asset,
     }
 #endif
 
-    qDebug() << "XML parsing of " << assetId << ". found" << parameterNodes.count() << "parameters";
-
     if (DEBUG_LOCALE) {
         QString str;
         QTextStream stream(&str);
@@ -109,7 +107,9 @@ AssetParameterModel::AssetParameterModel(std::unique_ptr<Mlt::Properties> asset,
         if (value.isEmpty()) {
             QVariant defaultValue = parseAttribute(QStringLiteral("default"), currentParameter);
             value = defaultValue.toString();
-            qDebug() << "QLocale: Default value is" << defaultValue << "parsed:" << value;
+            if (DEBUG_LOCALE) {
+                qDebug() << "QLocale: Default value is" << defaultValue << "parsed:" << value;
+            }
         }
         bool isFixed = (type == QLatin1String("fixed"));
         if (isFixed) {
@@ -243,7 +243,6 @@ AssetParameterModel::AssetParameterModel(std::unique_ptr<Mlt::Properties> asset,
         m_asset->set("effect", effectParam.join(QLatin1Char(' ')).toUtf8().constData());
     }
 
-    qDebug() << "END parsing of " << assetId << ". Number of found parameters" << m_rows.size();
 }
 
 void AssetParameterModel::prepareKeyframes(int in, int out)
@@ -463,7 +462,6 @@ void AssetParameterModel::internalSetParameter(const QString name, const QString
             m_fixedParams[name] = doubleValue;
         }
     } else {
-        qDebug() << "::::::::::SETTING EFFECT PARAM: " << name << " = " << paramValue;
         m_asset->set(name.toLatin1().constData(), paramValue.toUtf8().constData());
 
         if (m_fixedParams.count(name) > 0) {
@@ -599,7 +597,6 @@ void AssetParameterModel::processFakeRect(const QString &name, const QModelIndex
             }
         }
     }
-    qDebug() << "::::::::\n\nUPDATED PARAMS:\nX = " << xAnim << "\nY = " << yAnim << "\nW = " << wAnim << "\nH= " << hAnim << "\n\n:::::::::::::::::::";
     for (auto i = mappedParams.cbegin(), end = mappedParams.cend(); i != end; ++i) {
         const AssetRectInfo paramInfo = i.value().value<AssetRectInfo>();
         switch (paramInfo.positionForTarget()) {
@@ -658,7 +655,6 @@ void AssetParameterModel::setParameter(const QString &name, const QString &param
         paramIndex = index(m_rows.indexOf(name), 0);
     }
     internalSetParameter(name, paramValue, paramIndex);
-    QStringList paramName = {name};
     if (m_builtIn && !groupedCommand) {
         bool isDisabled = m_asset->get_int("disable") == 1;
         if (!isDisabled) {
@@ -672,6 +668,11 @@ void AssetParameterModel::setParameter(const QString &name, const QString &param
             }
         }
     }
+    notifyParameterChanges({name}, true, update, paramIndex);
+}
+
+void AssetParameterModel::notifyParameterChanges(const QStringList &names, bool refreshOwner, bool notifyModel, const QModelIndex &paramIndex)
+{
     bool updateChildRequired = true;
     if (m_assetId.startsWith(QStringLiteral("sox_"))) {
         // Warning, SOX effect, need unplug/replug
@@ -686,25 +687,25 @@ void AssetParameterModel::setParameter(const QString &name, const QString &param
         // these effects don't understand param change and need to be rebuild
         Q_EMIT replugEffect(shared_from_this());
         updateChildRequired = false;
-    } else if (update) {
-        qDebug() << "// SENDING DATA CHANGE....";
+    } else if (notifyModel) {
         if (paramIndex.isValid()) {
             Q_EMIT dataChanged(paramIndex, paramIndex);
         }
         Q_EMIT modelChanged();
     }
     if (updateChildRequired) {
-        Q_EMIT updateChildren({paramName});
+        Q_EMIT updateChildren(names);
     }
     // Update timeline view if necessary
-    if (m_ownerId.type == KdenliveObjectType::NoItem) {
-        // Used for generator clips
-        if (!update) {
+    if (!refreshOwner || m_ownerId.type == KdenliveObjectType::NoItem) {
+        if (!notifyModel) {
             Q_EMIT modelChanged();
         }
     } else {
         // Update fades in timeline
-        pCore->updateItemModel(m_ownerId, m_assetId, name);
+        for (const auto &name : names) {
+            pCore->updateItemModel(m_ownerId, m_assetId, name);
+        }
         if (!m_isAudio) {
             // Trigger monitor refresh
             pCore->refreshProjectItem(m_ownerId);
@@ -970,7 +971,9 @@ int AssetParameterModel::rowCount(const QModelIndex &parent) const
 // static
 ParamType AssetParameterModel::paramTypeFromStr(const QString &type)
 {
-    if (type == QLatin1String("double") || type == QLatin1String("float") || type == QLatin1String("constant")) {
+    // Fixed parameters use the same default parsing as constants and are
+    // stored separately from editable rows.
+    if (type == QLatin1String("double") || type == QLatin1String("float") || type == QLatin1String("constant") || type == QLatin1String("fixed")) {
         return ParamType::Double;
     }
     if (type == QLatin1String("list")) {
@@ -1857,16 +1860,16 @@ void AssetParameterModel::setParametersFromTask(const paramVector &params)
 
 void AssetParameterModel::setParameters(const paramVector &params, bool update)
 {
-    KdenliveObjectType itemType = m_ownerId.type;
-    if (!update) {
-        // Change itemId to NoItem to ensure we don't send any update like refreshProjectItem that would trigger monitor refreshes.
-        m_ownerId.type = KdenliveObjectType::NoItem;
-    }
-    bool isDisabled = m_asset->get_int("disable") == 1;
+    // Apply the complete preset before rebuilding a filter, propagating its
+    // values to bin children or asking the monitor for another frame.
+    QStringList names;
+    names.reserve(params.size());
+    const bool isDisabled = m_asset->get_int("disable") == 1;
     for (const auto &param : params) {
         QModelIndex ix = index(m_rows.indexOf(param.first), 0);
-        setParameter(param.first, param.second.toString(), false, ix, true);
-        if (m_keyframes) {
+        internalSetParameter(param.first, param.second.toString(), ix);
+        names.append(param.first);
+        if (m_keyframes && ix.isValid()) {
             KeyframeModel *km = m_keyframes->getKeyModel(ix);
             if (km) {
                 km->refresh();
@@ -1882,11 +1885,12 @@ void AssetParameterModel::setParameters(const paramVector &params, bool update)
     if (m_builtIn && !isDisabled && isDefault()) {
         m_asset->set("disable", 1);
     }
-    if (!update) {
-        // restore itemType
-        m_ownerId.type = itemType;
+    if (!names.isEmpty()) {
+        notifyParameterChanges(names, update, false);
     }
-    Q_EMIT dataChanged(index(0), index(m_rows.count()), {});
+    if (!m_rows.isEmpty()) {
+        Q_EMIT dataChanged(index(0), index(m_rows.count() - 1), {});
+    }
 }
 
 ObjectId AssetParameterModel::getOwnerId() const

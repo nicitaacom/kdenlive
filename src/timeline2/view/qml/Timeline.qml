@@ -45,6 +45,10 @@ Rectangle {
     readonly property bool isPanning: tracksArea.isCursorHidden
     readonly property bool isItemDragInProgress: compoArea.containsDrag || clipDropArea.containsDrag
     readonly property bool dragInProgress: dragProxyArea.pressed || dragProxyArea.drag.active || groupTrimData !== undefined || spacerGroup > -1 || trimInProgress || isItemDragInProgress
+    // Let TimelineWidget observe a click without competing with the trim
+    // and drag areas for the mouse grab.
+    readonly property int hoveredTransition: cutButton.visible && cutButton.contains(cutButton.mapFromItem(tracksContainerArea, cutHover.point.position))
+                                             ? cutButton.incoming : -1
     property int trimmingOffset: 0
     property int trimmingClickFrame: -1
 
@@ -57,7 +61,7 @@ Rectangle {
         id: cursorTimecodeToolTip
         parent: root
         visible: timecodeHover.hovered && root.timeline.fullDuration > 0 && timecodeHover.point.position.x >= root.headerWidth && !root.dragInProgress
-                 && !root.isPanning
+                 && !root.isPanning && !cutButton.visible
         delay: 400
         timeout: 0
         x: Math.min(root.width - width - 8, timecodeHover.point.position.x + 12)
@@ -525,6 +529,11 @@ Rectangle {
         if (event.key == Qt.Key_F2) {
             Logic.getTrackHeaderById(root.timeline.activeTrack).editName()
             event.accepted = true;
+        } else if ((event.key === Qt.Key_Return || event.key === Qt.Key_Enter)
+                   && (event.modifiers & ~Qt.KeypadModifier) === Qt.NoModifier
+                   && !event.isAutoRepeat && root.timelineSelection.length > 0) {
+            event.accepted = true
+            root.timeline.activateClip()
         }
     }
 
@@ -2436,12 +2445,8 @@ Rectangle {
                                         } else {
                                             root.clipBeingMovedId = -1
                                             root.timeline.ungrabHack()
-                                            if(dragProxy.masterObject.itemType === K.ClipType.Timeline) {
-                                                root.timeline.focusTimelineSequence(dragProxy.draggedItem)
-                                            } else if(dragProxy.masterObject.itemType === K.ClipType.Text || dragProxy.masterObject.itemType === K.ClipType.TextTemplate) {
-                                                root.timeline.editTitleClip(dragProxy.draggedItem)
-                                            } else if (dragProxy.masterObject.itemType === K.ClipType.Animation) {
-                                                root.timeline.editAnimationClip(dragProxy.draggedItem)
+                                            if (!dragProxy.isComposition) {
+                                                root.timeline.activateClip(dragProxy.draggedItem)
                                             } else {
                                                 root.timeline.editItemDuration()
                                             }
@@ -2468,6 +2473,76 @@ Rectangle {
                                 id: dragContainer
                                 anchors.fill: tracksContainer
                                 z: 100
+                            }
+                            // One passive hover for the whole timeline, including the trim
+                            // handles on either side of a cut and very narrow clips.
+                            HoverHandler {
+                                id: cutHover
+                                enabled: K.Core.activeTool === K.ToolType.SelectTool && !root.isPanning
+                                onHoveredChanged: cutButton.updateHover()
+                                onPointChanged: cutButton.updateHover()
+                            }
+                            Rectangle {
+                                id: cutButton
+                                objectName: "addCutTransition"
+                                z: 101
+                                property int incoming: -1
+                                property real cutX: 0
+                                property real trackTop: 0
+                                property real trackHeight: 0
+                                property point probe
+                                readonly property bool busy: root.dragInProgress || root.isPanning
+                                readonly property int reach: Math.max(16, K.UiUtils.baseSizeMedium)
+                                visible: incoming >= 0
+                                x: cutX - width / 2
+                                y: trackTop + (trackHeight - height) / 2
+                                width: Math.min(26, trackHeight)
+                                height: width
+                                radius: 5
+                                color: activePalette.highlight
+                                border.color: activePalette.highlightedText
+                                Accessible.role: Accessible.Button
+                                Accessible.name: KI18n.i18n("Add transition")
+                                Accessible.onPressAction: root.timeline.chooseCutTransition(incoming)
+                                onBusyChanged: updateHover()
+                                function updateHover() {
+                                    const pos = cutHover.point.position
+                                    if (busy || !cutHover.hovered || root.timeScale <= 0) {
+                                        delay.stop()
+                                        incoming = -1
+                                    } else if (!visible || Math.abs(pos.x - cutX) > reach || pos.y < trackTop || pos.y >= trackTop + trackHeight) {
+                                        incoming = -1
+                                        // Tolerate small hand movements while hovering.
+                                        if (!delay.running || Math.abs(pos.x - probe.x) > 5 || Math.abs(pos.y - probe.y) > 5) {
+                                            probe = pos
+                                            delay.restart()
+                                        }
+                                    }
+                                }
+                                Timer {
+                                    id: delay
+                                    interval: 750
+                                    onTriggered: {
+                                        const pos = cutHover.point.position
+                                        const track = tracksRepeater.itemAt(Logic.getTrackIndexFromPos(pos.y)) as Track
+                                        if (!track || !cutHover.hovered || cutButton.busy || pos.y >= track.y + track.height) return
+                                        const id = root.timeline.cutTransitionAt(track.trackInternalId, pos.x / root.timeScale, cutButton.reach / root.timeScale)
+                                        if (id < 0) return
+                                        cutButton.trackTop = track.y
+                                        cutButton.trackHeight = track.height
+                                        cutButton.cutX = root.controller.getClipPosition(id) * root.timeScale
+                                        cutButton.incoming = id
+                                    }
+                                }
+                                Text {
+                                    anchors.centerIn: parent
+                                    color: activePalette.highlightedText
+                                    font.bold: true
+                                    font.pixelSize: 19
+                                    text: "+"
+                                }
+                                ToolTip.visible: visible && !busy
+                                ToolTip.text: KI18n.i18n("Add transition")
                             }
                             Rectangle {
                                 id: sameTrackIndicator

@@ -2054,46 +2054,4 @@ Rectangle {
         }
     }
 
-    MouseArea {
-        id: cutTransitionControl
-        objectName: "addCutTransition"
-        z: 1000
-        // Keep both trim handles available, including at cuts between clips.
-        x: trimInMouseArea.width
-        anchors.verticalCenter: parent.verticalCenter
-        width: 20
-        height: Math.min(28, clipRoot.height)
-        visible: clipRoot.width >= x + width + trimOutMouseArea.width
-        enabled: !clipRoot.isAudio && !clipRoot.isLocked && !clipRoot.isPanning
-                 && !clipRoot.someDragInProgress && K.Core.activeTool === K.ToolType.SelectTool
-        hoverEnabled: true
-        acceptedButtons: Qt.LeftButton
-        property bool eligible: false
-        onEntered: eligible = clipRoot.timeline.canAddCutTransition(clipRoot.clipId)
-        onPressed: mouse => { if (!eligible) mouse.accepted = false }
-        onClicked: {
-            if (eligible) {
-                clipRoot.timeline.chooseCutTransition(clipRoot.clipId)
-            }
-        }
-        cursorShape: eligible ? Qt.PointingHandCursor : Qt.ArrowCursor
-        Rectangle {
-            anchors.centerIn: parent
-            width: 20
-            height: 20
-            radius: 5
-            visible: parent.containsMouse && parent.eligible
-            color: activePalette.highlight
-            border.color: activePalette.highlightedText
-            Text {
-                anchors.centerIn: parent
-                text: "⋈"
-                color: activePalette.highlightedText
-                font.pixelSize: 15
-            }
-        }
-        ToolTip.visible: containsMouse && eligible
-        ToolTip.delay: 400
-        ToolTip.text: KI18n.i18n("Add transition")
-    }
 }

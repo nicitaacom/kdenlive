@@ -6,6 +6,7 @@ SPDX-License-Identifier: GPL-3.0-only OR LicenseRef-KDE-Accepted-GPL
 
 #include "mainwindow.h"
 #include "audiovisualizer/visualizerdialog.hpp"
+#include "cliptools/cliptool.h"
 #include "assets/assetpanel.hpp"
 #include "audiomixer/mixermanager.hpp"
 #include "bin/clipcreator.hpp"
@@ -814,6 +815,7 @@ void MainWindow::init()
     // Timeline main menu
     auto *timelineMenu = new QMenu(this);
     timelineMenu->addAction(actionCollection()->action(QStringLiteral("edit_paste")));
+    timelineMenu->addAction(actionCollection()->action(QStringLiteral("add_captions")));
     timelineMenu->addAction(actionCollection()->action(QStringLiteral("insert_space")));
     timelineMenu->addAction(actionCollection()->action(QStringLiteral("delete_space")));
     timelineMenu->addAction(actionCollection()->action(QStringLiteral("delete_space_all_tracks")));
@@ -851,9 +853,11 @@ void MainWindow::init()
 
     timelineRulerMenu->addAction(actionCollection()->action(QStringLiteral("add_project_note")));
     timelineRulerMenu->addAction(actionCollection()->action(QStringLiteral("add_subtitle")));
+    timelineRulerMenu->addAction(actionCollection()->action(QStringLiteral("add_captions")));
 
     // Timeline subtitle menu
     auto *timelineSubtitleMenu = new QMenu(this);
+    timelineSubtitleMenu->addAction(actionCollection()->action(QStringLiteral("edit_captions")));
     timelineSubtitleMenu->addAction(actionCollection()->action(QStringLiteral("edit_copy")));
     timelineSubtitleMenu->addAction(actionCollection()->action(QStringLiteral("delete_subtitle_clip")));
 
@@ -2402,7 +2406,7 @@ void MainWindow::setupActions()
     alignTimecode->setEnabled(false);
 
     QAction *act = addAction(QStringLiteral("edit_item_duration"), i18n("Edit Duration"), this, SLOT(slotEditItemDuration()),
-                             QIcon::fromTheme(QStringLiteral("measure")), QKeySequence(), clipActionCategory);
+                             QIcon::fromTheme(QStringLiteral("measure")), QKeySequence(Qt::ALT | Qt::Key_D), clipActionCategory);
     act->setEnabled(false);
 
     act = addAction(QStringLiteral("edit_item_speed"), i18n("Change Speed"), this, SLOT(slotEditItemSpeed()), QIcon::fromTheme(QStringLiteral("speedometer")),
@@ -2608,6 +2612,13 @@ void MainWindow::setupActions()
 
     addAction(QStringLiteral("add_subtitle"), i18n("Add Subtitle"), this, SLOT(slotAddSubtitle()), QIcon::fromTheme(QStringLiteral("list-add")),
               Qt::SHIFT | Qt::Key_S);
+    auto *addCaptions = new QAction(QIcon::fromTheme(QStringLiteral("add-subtitle")), i18n("Add Captions…"), this);
+    actionCollection()->addAction(QStringLiteral("add_captions"), addCaptions);
+    actionCollection()->setDefaultShortcut(addCaptions, QKeySequence(Qt::CTRL | Qt::SHIFT | Qt::Key_T));
+    connect(addCaptions, &QAction::triggered, this, [this] { ClipTools::openCaptions(getCurrentTimeline()); });
+    auto *editCaptions = new QAction(QIcon::fromTheme(QStringLiteral("document-edit")), i18n("Edit and Animate Captions…"), this);
+    actionCollection()->addAction(QStringLiteral("edit_captions"), editCaptions);
+    connect(editCaptions, &QAction::triggered, this, [this] { ClipTools::editCaptions(getCurrentTimeline()); });
     auto *disableSubtitle = addAction(QStringLiteral("disable_subtitle"), i18n("Disable Subtitles"), this, SLOT(slotDisableSubtitle()),
                                       QIcon::fromTheme(QStringLiteral("view-hidden")));
     disableSubtitle->setCheckable(true);
@@ -2624,6 +2635,22 @@ void MainWindow::setupActions()
     addAction(QStringLiteral("delete_subtitle_clip"), i18n("Delete Subtitle"), this, SLOT(slotDeleteItem()), QIcon::fromTheme(QStringLiteral("edit-delete")));
     addAction(QStringLiteral("audio_recognition"), i18n("Speech Recognition…"), this, SLOT(slotSpeechRecognition()),
               QIcon::fromTheme(QStringLiteral("autocorrection")));
+    auto *quickEffects = new QAction(QIcon::fromTheme(QStringLiteral("tools-wizard")), i18n("Quick Effects…"), this);
+    actionCollection()->addAction(QStringLiteral("quick_clip_effects"), quickEffects);
+    actionCollection()->setDefaultShortcut(quickEffects, QKeySequence(Qt::SHIFT | Qt::Key_E));
+    connect(quickEffects, &QAction::triggered, this, [this] {
+        if (auto *timeline = getCurrentTimeline()) {
+            timeline->controller()->showQuickEffects();
+        }
+    });
+    auto addClipTool = [this](const QString &id, const QString &title, const QString &icon) {
+        auto *action = new QAction(QIcon::fromTheme(icon), title, this);
+        actionCollection()->addAction(QStringLiteral("edit_") + id, action);
+        connect(action, &QAction::triggered, this, [this, id] { ClipTools::openEditor(getCurrentTimeline(), id); });
+    };
+    addClipTool(ClipTools::AnimationId, i18n("Clip Animation…"), QStringLiteral("media-playlist-repeat"));
+    addClipTool(ClipTools::ZoomId, i18n("Zoom and Follow…"), QStringLiteral("zoom-in"));
+    addClipTool(ClipTools::ScreenId, i18n("Green Screen…"), QStringLiteral("color-picker"));
     auto *visualizer = new QAction(QIcon::fromTheme(QStringLiteral("audio-x-generic")), i18n("Audio Visualizer…"), this);
     actionCollection()->addAction(QStringLiteral("audio_visualizer"), visualizer);
     connect(visualizer, &QAction::triggered, this, [this] {

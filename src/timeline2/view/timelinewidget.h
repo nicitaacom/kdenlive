@@ -49,6 +49,7 @@ public:
 
 protected:
     void mousePressEvent(QMouseEvent *event) override;
+    void mouseReleaseEvent(QMouseEvent *event) override;
     void mouseMoveEvent(QMouseEvent *event) override;
 
 public Q_SLOTS:
@@ -110,6 +111,7 @@ private:
     /** @brief Returns an alphabetically sorted list of favorite effects or transitions */
     const QMap<QString, QString> sortedItems(const QStringList &items, bool isTransition);
     QPoint m_clickPos;
+    int m_transitionTarget{-1};
     QMetaObject::Connection m_addMenuConnection;
     QUuid m_uuid;
 

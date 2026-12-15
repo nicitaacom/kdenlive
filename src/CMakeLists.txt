@@ -74,6 +74,17 @@ list(APPEND kdenlive_SRCS
     audiovisualizer/spectrum.cpp
     audiovisualizer/visualizerdialog.cpp
     audiovisualizer/captionclient.cpp
+    cliptools/cliptool.cpp
+    cliptools/transitionduration.cpp
+    cliptools/quickeffects.cpp
+    cliptools/captionstyle.cpp
+    cliptools/captionplan.cpp
+    cliptools/captiondialog.cpp
+    cliptools/preview.cpp
+    cliptools/animationpanel.cpp
+    cliptools/screencontrols.cpp
+    cliptools/zoomcontrols.cpp
+    cliptools/objecttracker.cpp
     core.cpp
     definitions.cpp
     mainwindow.cpp
@@ -290,6 +301,7 @@ target_link_libraries(kdenliveLib PUBLIC
     ${OPENGL_LIBRARIES}
     ${OPENGLES_LIBRARIES}
     Mlt7::mlt++
+    clipadjustments
     OTIO::opentimelineio
     ${CMAKE_DL_LIBS}
     ${CMAKE_THREAD_LIBS_INIT}
@@ -386,7 +398,7 @@ if (BUILD_QCH)
     )
 endif()
 
-add_dependencies(kdenlive all_qmllint)
+add_dependencies(kdenlive all_qmllint mltkdenlivenative)
 
 ecm_finalize_qml_module(kdenliveLib
     DESTINATION ${KDE_INSTALL_QMLDIR})

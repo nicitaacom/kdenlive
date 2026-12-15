@@ -4,7 +4,20 @@ find_package(PkgConfig REQUIRED)
 pkg_check_modules(NATIVE_MLT REQUIRED IMPORTED_TARGET mlt-framework-7)
 find_package(OpenMP QUIET COMPONENTS CXX)
 
+add_library(clipadjustments STATIC
+    ../cliptools/cameramotion.cpp
+    ../cliptools/clipadjustments.cpp
+    ../cliptools/clipparameters.cpp
+)
+set_target_properties(clipadjustments PROPERTIES POSITION_INDEPENDENT_CODE ON)
+target_include_directories(clipadjustments PUBLIC ${CMAKE_SOURCE_DIR}/src)
+target_link_libraries(clipadjustments PUBLIC PkgConfig::NATIVE_MLT Qt${QT_MAJOR_VERSION}::Gui)
+if(OpenMP_CXX_FOUND)
+    target_link_libraries(clipadjustments PRIVATE OpenMP::OpenMP_CXX)
+endif()
+
 add_library(mltkdenlivenative MODULE
+    filter_cliptools.cpp
     filter_audiovisualizer.cpp
     ../audiovisualizer/spectrum.cpp
     motioncurve.cpp
@@ -42,7 +55,7 @@ add_library(mltkdenlivenative MODULE
 )
 target_compile_features(mltkdenlivenative PRIVATE cxx_std_17)
 target_include_directories(mltkdenlivenative PRIVATE ${CMAKE_SOURCE_DIR}/src)
-target_link_libraries(mltkdenlivenative PRIVATE PkgConfig::NATIVE_MLT Mlt7::mlt++ Qt${QT_MAJOR_VERSION}::Core Qt${QT_MAJOR_VERSION}::Gui kiss_fft)
+target_link_libraries(mltkdenlivenative PRIVATE PkgConfig::NATIVE_MLT Mlt7::mlt++ Qt${QT_MAJOR_VERSION}::Core Qt${QT_MAJOR_VERSION}::Gui kiss_fft clipadjustments)
 if(OpenMP_CXX_FOUND)
     target_link_libraries(mltkdenlivenative PRIVATE OpenMP::OpenMP_CXX)
 endif()
@@ -67,6 +80,9 @@ if(UNIX AND NOT APPLE)
 endif()
 
 if(BUILD_TESTING)
+    add_executable(test_cliptools test_cliptools.cpp filter_cliptools.cpp ../cliptools/objecttracker.cpp)
+    target_link_libraries(test_cliptools PRIVATE clipadjustments)
+    add_test(NAME cliptools COMMAND test_cliptools)
     add_executable(test_audio_visualizer test_audiovisualizer.cpp filter_audiovisualizer.cpp ../audiovisualizer/spectrum.cpp
                    ../audiovisualizer/captionclient.cpp ../audiovisualizer/captionclient.hpp)
     target_include_directories(test_audio_visualizer PRIVATE ${CMAKE_SOURCE_DIR}/src)

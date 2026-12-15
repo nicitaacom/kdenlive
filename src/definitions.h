@@ -6,6 +6,7 @@ SPDX-License-Identifier: GPL-3.0-only OR LicenseRef-KDE-Accepted-GPL
 
 #pragma once
 
+#include "cliptools/captionstyle.h"
 #include "utils/gentime.h"
 
 #include "mlt++/MltAnimation.h"
@@ -450,6 +451,7 @@ public:
     int marginV() const { return m_marginV; }
     const QString effect() const { return m_effect; }
     const QString text() const { return m_text; }
+    const ClipTools::CaptionStyle &captionStyle() const { return m_captionStyle; }
 
     void setIsDialogue(bool isDialogue) { m_isDialogue = isDialogue; }
     void setEndTime(const GenTime &time) { m_endTime = time; }
@@ -464,6 +466,7 @@ public:
         m_effect.remove('\n');
     }
     void setText(const QString &text) { m_text = text; }
+    void setCaptionStyle(const ClipTools::CaptionStyle &style) { m_captionStyle = style.isDefault() ? ClipTools::CaptionStyle{} : style; }
 
     // convert ASS format time string to GenTime
     static GenTime stringtoTime(const QString &str, const double fps, const double factor = 1.);
@@ -491,6 +494,7 @@ private:
     int m_marginV;
     QString m_effect;
     QString m_text;
+    ClipTools::CaptionStyle m_captionStyle;
 };
 
 class SubtitleStyle

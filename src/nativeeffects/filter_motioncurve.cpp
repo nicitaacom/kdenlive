@@ -259,9 +259,15 @@ extern "C" mlt_properties nativeCameraRawMetadata(mlt_service_type, const char *
 
 extern "C" mlt_filter createAudioVisualizer(mlt_profile, mlt_service_type, const char *, const void *);
 extern "C" mlt_properties audioVisualizerMetadata(mlt_service_type, const char *, void *);
+extern "C" mlt_filter createClipTool(mlt_profile, mlt_service_type, const char *, const void *);
+extern "C" mlt_properties clipToolMetadata(mlt_service_type, const char *, void *);
 
 extern "C" __attribute__((visibility("default"))) MLT_REPOSITORY
 {
+    for (const char *id : {"kdenlive_clip_animation", "kdenlive_smooth_zoom", "kdenlive_green_screen", "kdenlive_camera_motion"}) {
+        MLT_REGISTER(mlt_service_filter_type, id, createClipTool);
+        MLT_REGISTER_METADATA(mlt_service_filter_type, id, clipToolMetadata, nullptr);
+    }
     MLT_REGISTER(mlt_service_filter_type, "kdenlive_audio_visualizer", createAudioVisualizer);
     MLT_REGISTER_METADATA(mlt_service_filter_type, "kdenlive_audio_visualizer", audioVisualizerMetadata, nullptr);
     MLT_REGISTER(mlt_service_filter_type, "kdenlive_region_blur", createNativeRegionBlur);

@@ -35,6 +35,17 @@ public:
     QPair<QStringList, QStringList> fixDeprecatedEffects();
     /** @brief Returns true if this is an effect group */
     bool isGroup(const QString &assetId) const;
+    struct CutTransition {
+        QString outgoingId;
+        QString incomingId;
+        QString name;
+        int family;
+        int number;
+        int camera;
+        int frames;
+    };
+    /** @brief Paired transition metadata without cloning the underlying effect stacks. */
+    QVector<CutTransition> cutTransitions() const;
     /** @brief Return the area-masked variant of a blur, or the original ID if none is available. */
     QString regionBlurId(const QString &assetId) const;
     void deleteEffect(const QString &id);

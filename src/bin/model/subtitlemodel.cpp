@@ -456,6 +456,114 @@ bool SubtitleModel::addSubtitle(std::pair<int, GenTime> start, const SubtitleEve
     return true;
 }
 
+bool SubtitleModel::addCaptions(int layer, const QList<std::pair<GenTime, SubtitleEvent>> &captions)
+{
+    if (isLocked() || captions.isEmpty() || layer < 0 || layer > m_maxLayer) {
+        return false;
+    }
+    const double fps = pCore->getCurrentFps();
+    const int first = captions.first().first.frames(fps);
+    int last = first;
+    QList<int> ids;
+    for (const auto &[start, event] : captions) {
+        if (start.frames(fps) != last || event.endTime().frames(fps) <= last || event.text().trimmed().isEmpty()) {
+            return false;
+        }
+        last = event.endTime().frames(fps);
+        ids.append(TimelineModel::getNextId());
+    }
+    auto refresh = [this, first, last] {
+        Q_EMIT modelChanged();
+        pCore->invalidateRange({first, last});
+        pCore->refreshProjectRange({first, last});
+    };
+    // Generate the ASS file only once, also when a long paste is undone or redone.
+    Fun redo = [this, layer, captions, ids, first, last, refresh] {
+        if (isLocked() || !getItemsInRange(layer, first, last - 1).empty()) {
+            return false;
+        }
+        for (int i = 0; i < ids.size(); ++i) {
+            const auto &[start, event] = captions.at(i);
+            if (!addSubtitle(ids.at(i), {layer, start}, event, false, false)) {
+                while (i > 0) {
+                    removeSubtitle(ids.at(--i), false, false);
+                }
+                return false;
+            }
+        }
+        refresh();
+        m_timeline->requestSetSelection({ids.first()});
+        return true;
+    };
+    Fun undo = [this, ids, refresh] {
+        if (isLocked() || !std::all_of(ids.cbegin(), ids.cend(), [this](int id) { return hasSubtitle(id); })) {
+            return false;
+        }
+        for (int id : ids) {
+            removeSubtitle(id, false, false);
+        }
+        refresh();
+        return true;
+    };
+    if (!redo()) {
+        return false;
+    }
+    pCore->pushUndo(undo, redo, i18np("Add caption", "Add %1 captions", ids.size()));
+    return true;
+}
+
+bool SubtitleModel::editCaptions(const QMap<int, SubtitleEvent> &captions)
+{
+    if (isLocked() || captions.isEmpty()) {
+        return false;
+    }
+    const double fps = pCore->getCurrentFps();
+    QMap<int, SubtitleEvent> before, after;
+    int first = INT_MAX, last = 0;
+    for (auto it = captions.cbegin(); it != captions.cend(); ++it) {
+        if (!hasSubtitle(it.key()) || it->text().trimmed().isEmpty()) {
+            return false;
+        }
+        const auto start = m_allSubtitles.at(it.key());
+        const auto &original = m_subtitleList.at(start);
+        auto updated = original;
+        updated.setText(it->text());
+        updated.setCaptionStyle(it->captionStyle());
+        if (original == updated) {
+            continue;
+        }
+        before.insert(it.key(), original);
+        after.insert(it.key(), updated);
+        first = std::min(first, start.second.frames(fps));
+        last = std::max(last, original.endTime().frames(fps));
+    }
+    if (after.isEmpty()) {
+        return true;
+    }
+    auto change = [this, first, last](const QMap<int, SubtitleEvent> &events) {
+        if (isLocked() || !std::all_of(events.keyBegin(), events.keyEnd(), [this](int id) { return hasSubtitle(id); })) {
+            return false;
+        }
+        for (auto it = events.cbegin(); it != events.cend(); ++it) {
+            auto &event = m_subtitleList.at(m_allSubtitles.at(it.key()));
+            event.setText(it->text());
+            event.setCaptionStyle(it->captionStyle());
+            updateSub(it.key(), {SubtitleRole});
+        }
+        Q_EMIT modelChanged();
+        pCore->invalidateRange({first, last});
+        pCore->refreshProjectRange({first, last});
+        return true;
+    };
+    Fun redo = [change, after] { return change(after); };
+    Fun undo = [change, before] { return change(before); };
+    if (!redo()) {
+        return false;
+    }
+    pCore->pushUndo(undo, redo, i18np("Edit caption", "Edit %1 captions", after.size()));
+    return true;
+}
+
 bool SubtitleModel::addSubtitle(int id, std::pair<int, GenTime> start, const SubtitleEvent &event, bool temporary, bool updateFilter)
 {
     if (start.second.frames(pCore->getCurrentFps()) < 0 || event.endTime().frames(pCore->getCurrentFps()) < 0 || isLocked()) {
@@ -715,9 +823,9 @@ int SubtitleModel::cutSubtitle(int layer, int position, Fun &undo, Fun &redo)
             int id = TimelineModel::getNextId();
             Fun local_redo = [this, id, layer, pos, originalEvent, subId, leftText, rightText]() {
                 editSubtitle(subId, leftText);
-                return addSubtitle(id, {layer, pos},
-                                   SubtitleEvent(originalEvent.isDialogue(), originalEvent.endTime(), originalEvent.styleName(), originalEvent.name(),
-                                                 originalEvent.marginL(), originalEvent.marginR(), originalEvent.marginV(), originalEvent.effect(), rightText));
+                auto right = originalEvent;
+                right.setText(rightText);
+                return addSubtitle(id, {layer, pos}, right);
             };
             Fun local_undo = [this, id, subId, originalText]() {
                 editSubtitle(subId, originalText);
@@ -1141,16 +1249,17 @@ void SubtitleModel::subtitleFileFromZone(int in, int out, const QString &outFile
     QJsonArray list;
     double fps = pCore->getCurrentFps();
     GenTime zoneIn(in, fps);
-    GenTime zoneOut(out, fps);
+    // Render sections include their last frame, while subtitle ends are exclusive.
+    const GenTime zoneOut = out < 0 ? GenTime() : GenTime(out, fps) + GenTime(1, fps);
     for (const auto &subtitle : m_subtitleList) {
         int layer = subtitle.first.first;
         GenTime inTime = subtitle.first.second;
         GenTime outTime = subtitle.second.endTime();
-        if (outTime < zoneIn) {
+        if (outTime <= zoneIn) {
             // Outside zone
             continue;
         }
-        if (zoneOut > GenTime() && inTime > zoneOut) {
+        if (zoneOut > GenTime() && inTime >= zoneOut) {
             // Outside zone
             continue;
         }
@@ -1166,7 +1275,9 @@ void SubtitleModel::subtitleFileFromZone(int in, int out, const QString &outFile
         QJsonObject currentSubtitle;
         currentSubtitle.insert(QLatin1String("layer"), QJsonValue(layer));
         currentSubtitle.insert(QLatin1String("startPos"), QJsonValue(inTime.seconds()));
-        currentSubtitle.insert(QLatin1String("dialogue"), QJsonValue(subtitle.second.toString(layer, inTime)));
+        auto clipped = subtitle.second;
+        clipped.setEndTime(outTime);
+        currentSubtitle.insert(QLatin1String("dialogue"), QJsonValue(clipped.toString(layer, inTime)));
         list.push_back(currentSubtitle);
     }
     saveSubtitleData(list, outFile);
@@ -1291,9 +1402,6 @@ int SubtitleModel::saveSubtitleData(const QJsonArray &list, const QString &outFi
             }
             GenTime startPos(entryObj[QLatin1String("startPos")].toDouble());
             QString dialogue = entryObj[QLatin1String("dialogue")].toString();
-            // Ensure line breaks are correctly handled
-            SubtitleEvent sub(dialogue, pCore->getCurrentFps());
-            GenTime endPos = sub.endTime();
             line++;
             if (assFormat) {
                 dialogue.replace(QLatin1Char('\n'), QStringLiteral("\\N"));
@@ -1301,8 +1409,10 @@ int SubtitleModel::saveSubtitleData(const QJsonArray &list, const QString &outFi
                 // TODO : (after adjusting the structure of m_subtitleList)
                 out << dialogue << '\n';
             } else {
+                // Plain subtitle formats carry the words without generated ASS tags.
+                const SubtitleEvent sub(dialogue, pCore->getCurrentFps());
                 QString startTimeStringSRT = SubtitleEvent::timeToString(startPos, 1);
-                QString endTimeStringSRT = SubtitleEvent::timeToString(endPos, 1);
+                QString endTimeStringSRT = SubtitleEvent::timeToString(sub.endTime(), 1);
                 out << line << "\n" << startTimeStringSRT << " --> " << endTimeStringSRT << "\n" << sub.text() << "\n" << '\n';
                 qDebug() << sub.text() << '\n';
             }
@@ -1676,9 +1786,10 @@ void SubtitleModel::deleteSubtitle(int layer, int startframe, int endframe, cons
         pCore->refreshProjectRange({startframe, endframe});
         return true;
     };
-    Fun local_undo = [this, layer, id, startframe, endframe, text]() {
-        addSubtitle(id, {layer, GenTime(startframe, pCore->getCurrentFps())},
-                    SubtitleEvent(true, GenTime(endframe, pCore->getCurrentFps()), "Default", "", 0, 0, 0, "", text));
+    auto original = getSubtitle(layer, GenTime(startframe, pCore->getCurrentFps()));
+    original.setText(text);
+    Fun local_undo = [this, layer, id, startframe, endframe, original]() {
+        addSubtitle(id, {layer, GenTime(startframe, pCore->getCurrentFps())}, original);
         pCore->refreshProjectRange({startframe, endframe});
         return true;
     };

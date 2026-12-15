@@ -23,6 +23,22 @@ static double cubic(double p0, double p1, double p2, double p3, double u)
 
 Curves parseCurves(const QByteArray &json, bool *valid)
 {
+    // Both the identity check and the image callback read the same tracks,
+    // usually for many frames. Keep one bounded, owning copy per worker.
+    // Returning an implicitly shared value lets callers edit their own copy.
+    struct LastCurves {
+        QByteArray json;
+        Curves tracks;
+    };
+    static thread_local LastCurves last;
+    if (json == "{}") {
+        if (valid) *valid = true;
+        return {};
+    }
+    if (!json.isEmpty() && last.json == json) {
+        if (valid) *valid = true;
+        return last.tracks;
+    }
     QJsonParseError error;
     const QJsonDocument doc = QJsonDocument::fromJson(json, &error);
     Curves curves;
@@ -70,6 +86,9 @@ Curves parseCurves(const QByteArray &json, bool *valid)
     }
     if (!ok) {
         curves.clear();
+    } else if (json.size() <= 65536) {
+        last.json = QByteArray(json.constData(), json.size());
+        last.tracks = curves;
     }
     return curves;
 }
@@ -221,7 +240,13 @@ int reflectIndex(int index, int length)
     if (length <= 1) {
         return 0;
     }
+    if (index < 0 && index >= -length) {
+        return -index - 1;
+    }
     const int period = length * 2;
+    if (index >= 0 && index < period) {
+        return index < length ? index : period - 1 - index;
+    }
     int wrapped = index % period;
     if (wrapped < 0) {
         wrapped += period;
@@ -293,14 +318,27 @@ Pixel sampleRgba(const uint8_t *image, int width, int height, double x, double y
     const int top = static_cast<int>(std::floor(y));
     const double fx = x - left;
     const double fy = y - top;
-    const Pixel p00 = tap(image, width, height, left, top, wrapX, wrapY);
-    const Pixel p10 = tap(image, width, height, left + 1, top, wrapX, wrapY);
-    const Pixel p01 = tap(image, width, height, left, top + 1, wrapX, wrapY);
-    const Pixel p11 = tap(image, width, height, left + 1, top + 1, wrapX, wrapY);
     const double a = (1 - fx) * (1 - fy);
     const double b = fx * (1 - fy);
     const double c = (1 - fx) * fy;
     const double d = fx * fy;
+    // Most video is opaque. Check the footprint once, then interpolate
+    // straight from the two scanlines without four separate wrap checks or
+    // alpha conversions. Keep the same double precision and weight order.
+    if (left >= 0 && top >= 0 && left < width - 1 && top < height - 1) {
+        const auto *upper = image + (static_cast<size_t>(top) * width + left) * 4;
+        const auto *lower = upper + width * 4;
+        if ((upper[3] & upper[7] & lower[3] & lower[7]) == 255) {
+            auto channel = [&](int i) {
+                return a * upper[i] + b * upper[i + 4] + c * lower[i] + d * lower[i + 4];
+            };
+            return {channel(0), channel(1), channel(2), a + b + c + d};
+        }
+    }
+    const Pixel p00 = tap(image, width, height, left, top, wrapX, wrapY);
+    const Pixel p10 = tap(image, width, height, left + 1, top, wrapX, wrapY);
+    const Pixel p01 = tap(image, width, height, left, top + 1, wrapX, wrapY);
+    const Pixel p11 = tap(image, width, height, left + 1, top + 1, wrapX, wrapY);
     return {a * p00.r + b * p10.r + c * p01.r + d * p11.r,
             a * p00.g + b * p10.g + c * p01.g + d * p11.g,
             a * p00.b + b * p10.b + c * p01.b + d * p11.b,
@@ -510,12 +548,15 @@ void renderRgba(const uint8_t *source, uint8_t *output, int width, int height,
     if (!source || !output || width <= 0 || height <= 0 || !transformAt) {
         return;
     }
-    const int samples = std::clamp(settings.samples, 1, 64);
     const double aspect = settings.pixelAspectRatio > 0 ? settings.pixelAspectRatio : 1.0;
     const double shutter = frameSpan > 0 ? settings.shutterFrames / frameSpan : 0;
+    // A closed shutter has exactly one sample time even at high quality.
+    const int samples = shutter == 0 ? 1 : std::clamp(settings.samples, 1, 64);
     const double shift = frameSpan > 0 ? settings.shutterShiftFrames / frameSpan : 0;
     const double exposure = std::clamp(settings.exposureBias, 0.0, 1.0);
-    struct State { Transform transform; double cosine; double sine; double weight; };
+    struct State {
+        double cx, cy, dx, dy, distance, scaleX, scaleY, cosine, sine, weight;
+    };
     QVector<State> states;
     states.reserve(samples);
     double totalWeight = 0;
@@ -529,7 +570,10 @@ void renderRgba(const uint8_t *source, uint8_t *output, int width, int height,
         const Transform transform = transformAt(t, context);
         const double radians = transform.rotateDegrees * (3.14159265358979323846 / 180.0);
         const double weight = std::max(0.0, 1.0 + (2.0 * exposure - 1.0) * (2.0 * sampleFraction - 1.0));
-        states.push_back({transform, std::cos(radians), std::sin(radians), weight});
+        states.push_back({transform.centerX * width - .5, transform.centerY * height - .5,
+                          transform.shiftX * width, transform.shiftY * height, std::max(.001, transform.zDistance),
+                          aspect * std::max(.001, transform.scaleX), std::max(.001, transform.scaleY),
+                          std::cos(radians), std::sin(radians), weight});
         totalWeight += weight;
     }
     if (totalWeight <= 0) {
@@ -539,16 +583,10 @@ void renderRgba(const uint8_t *source, uint8_t *output, int width, int height,
         for (int x = 0; x < width; ++x) {
             Pixel accumulated;
             for (const State &state : std::as_const(states)) {
-                const Transform &tr = state.transform;
-                const double cx = tr.centerX * width - 0.5;
-                const double cy = tr.centerY * height - 0.5;
-                const double dx = (x - cx - tr.shiftX * width) * aspect;
-                const double dy = y - cy - tr.shiftY * height;
-                const double distance = std::max(0.001, tr.zDistance);
-                const double scaleX = std::max(0.001, tr.scaleX);
-                const double scaleY = std::max(0.001, tr.scaleY);
-                const double sx = cx + (state.cosine * dx + state.sine * dy) * distance / (aspect * scaleX);
-                const double sy = cy + (-state.sine * dx + state.cosine * dy) * distance / scaleY;
+                const double dx = (x - state.cx - state.dx) * aspect;
+                const double dy = y - state.cy - state.dy;
+                const double sx = state.cx + (state.cosine * dx + state.sine * dy) * state.distance / state.scaleX;
+                const double sy = state.cy + (-state.sine * dx + state.cosine * dy) * state.distance / state.scaleY;
                 const Pixel p = sampleRgba(source, width, height, sx, sy,
                                            settings.wrapX, settings.wrapY, settings.subpixel);
                 accumulated.r += p.r * state.weight;

@@ -5,6 +5,7 @@
 
 #pragma once
 
+#include <QElapsedTimer>
 #include <QTimer>
 #include <QVBoxLayout>
 #include <QWidget>
@@ -18,7 +19,10 @@ class KDualAction;
 class KMessageWidget;
 class QToolButton;
 class QComboBox;
+class QDoubleSpinBox;
 class QScrollArea;
+class QTabBar;
+class QPushButton;
 
 class AssetParameterModel;
 class AssetParameterView;
@@ -52,7 +56,7 @@ public:
     /** @brief Shows the parameters of the given effect stack model */
     void showEffectStack(const QString &itemName, const std::shared_ptr<EffectStackModel> &effectsModel, QSize frameSize, bool showKeyframes);
     /** @brief Choose a paired native transition for a timeline cut. */
-    void showCutTransitions(std::function<void(const QString &, const QString &)> apply);
+    void showCutTransitions(std::function<void(const QString &, const QString &, int)> apply, const QString &cutTime);
 
     /** @brief Clear the panel so that it doesn't display anything */
     void clear();
@@ -90,14 +94,27 @@ protected:
     MixStackView *m_mixWidget{nullptr};
     EffectStackView *m_effectStackWidget{nullptr};
     MaskManager *m_maskManager{nullptr};
+    QWidget *m_clipActions{nullptr};
+    QPushButton *m_addTransition{nullptr};
     QWidget *m_cutTransitions{nullptr};
+    ObjectId m_cutOrigin;
+    QLabel *m_cutHint{nullptr};
+    QTabBar *m_cutCategories{nullptr};
     QLineEdit *m_cutTransitionSearch{nullptr};
+    QDoubleSpinBox *m_cutDuration{nullptr};
     QListWidget *m_cutTransitionList{nullptr};
     QMovie *m_cutPreview{nullptr};
+    QTimer m_cameraPreview;
+    QElapsedTimer m_cameraClock;
     QListWidgetItem *m_previewItem{nullptr};
-    std::function<void(const QString &, const QString &)> m_applyCutTransition;
+    std::function<void(const QString &, const QString &, int)> m_applyCutTransition;
 
 private:
+    bool eventFilter(QObject *watched, QEvent *event) override;
+    void applyCutTransition();
+    void closeCutTransitions();
+    void filterCutTransitions();
+    void stopCutPreview();
     void updateEmptyState();
 
     QWidget *m_emptyState;

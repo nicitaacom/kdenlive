@@ -248,6 +248,10 @@ SubtitleEdit::SubtitleEdit(QWidget *parent)
         }
     });
     buttonEditStyle->setToolTip(i18n("Edit subtitle style"));
+    connect(buttonAnimate, &QToolButton::clicked, this, [this] {
+        updateSubtitle();
+        pCore->triggerAction(QStringLiteral("edit_captions"));
+    });
     buttonEditStyle->setWhatsThis(xi18nc("@info:whatsthis", "Opens a dialog to edit the current subtitle."));
     connect(comboStyle, QOverload<int>::of(&QComboBox::currentIndexChanged), this, [this](int index) {
         if (index == comboStyle->count() - 1) {

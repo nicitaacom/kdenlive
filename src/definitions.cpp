@@ -226,6 +226,7 @@ SubtitleEvent::SubtitleEvent(const QString &eventString, const double fps, const
     m_marginR = marginR;
     m_marginV = marginV;
     m_effect = effect;
+    m_captionStyle = ClipTools::CaptionStyle::fromAss(text);
     m_text = text;
 
     // Pass the layer and start time if needed
@@ -238,13 +239,12 @@ SubtitleEvent::SubtitleEvent(const QString &eventString, const double fps, const
 bool SubtitleEvent::operator==(const SubtitleEvent &op) const
 {
     return m_isDialogue == op.m_isDialogue && m_endTime == op.m_endTime && m_styleName == op.m_styleName && m_name == op.m_name && m_marginL == op.m_marginL &&
-           m_marginR == op.m_marginR && m_marginV == op.m_marginV && m_effect == op.m_effect && m_text == op.m_text;
+           m_marginR == op.m_marginR && m_marginV == op.m_marginV && m_effect == op.m_effect && m_text == op.m_text && m_captionStyle == op.m_captionStyle;
 }
 
 bool SubtitleEvent::operator!=(const SubtitleEvent &op) const
 {
-    return m_isDialogue != op.m_isDialogue || m_endTime != op.m_endTime || m_styleName != op.m_styleName || m_name != op.m_name || m_marginL != op.m_marginL ||
-           m_marginR != op.m_marginR || m_marginV != op.m_marginV || m_effect != op.m_effect || m_text != op.m_text;
+    return !(*this == op);
 }
 
 QString SubtitleEvent::toString(int layer, GenTime start) const
@@ -266,7 +266,7 @@ QString SubtitleEvent::toString(int layer, GenTime start) const
                   .arg(this->marginR())
                   .arg(this->marginV())
                   .arg(this->effect())
-                  .arg(this->text());
+                  .arg(m_captionStyle.toAss(m_text, qRound((m_endTime - start).ms())));
     return result;
 }
 

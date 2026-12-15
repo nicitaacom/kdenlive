@@ -355,6 +355,22 @@
                  </widget>
                 </item>
                 <item>
+                 <widget class="QToolButton" name="buttonAnimate">
+                  <property name="toolTip">
+                   <string>Edit caption appearance and entrance animation</string>
+                  </property>
+                  <property name="text">
+                   <string>Animate…</string>
+                  </property>
+                  <property name="icon">
+                   <iconset theme="media-playlist-repeat"/>
+                  </property>
+                  <property name="toolButtonStyle">
+                   <enum>Qt::ToolButtonStyle::ToolButtonTextBesideIcon</enum>
+                  </property>
+                 </widget>
+                </item>
+                <item>
                  <widget class="QToolButton" name="subMenu">
                   <property name="text">
                    <string>...</string>

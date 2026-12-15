@@ -97,6 +97,15 @@ int main()
     bool valid = false;
     Curves curves = parseCurves(R"({"shift_x":[[0,0,0,0,0.1,0,0],[1,1,0.9,1,1,1,0]]})", &valid);
     require(valid && curves.contains("shift_x"), "curve parse failed");
+    {
+        QByteArray sourceJson = R"({"angle":[[0,16,0,0,0,0,0]]})";
+        const auto originalJson = sourceJson;
+        auto tracks = parseCurves(QByteArray::fromRawData(sourceJson.constData(), sourceJson.size()), &valid);
+        tracks["angle"][0].value = 1;
+        sourceJson.replace("16", "22");
+        require(parseCurves(originalJson, &valid).value("angle").first().value == 16 && valid, "curve reuse must not retain caller mutations");
+        require(parseCurves(sourceJson, &valid).value("angle").first().value == 22 && valid, "changed curve data must invalidate immediately");
+    }
     const QVector<Key> keys = curves.value("shift_x");
     require(evaluate(keys, -1, 5) == 0 && evaluate(keys, 2, 5) == 1 &&
                 std::abs(evaluate(keys, 0.5, 5) - 0.5) < 1e-5,
@@ -160,6 +169,13 @@ int main()
             "independent horizontal scale did not change the rendered pixels");
 
     settings.samples = 16;
+    int evaluations = 0;
+    renderRgba(source.data(), repeat.data(), 4, 1, 1.0, 1, settings,
+               [](double time, void *count) {
+                   ++*static_cast<int *>(count);
+                   return motion(time, nullptr);
+               }, &evaluations);
+    require(evaluations == 1 && repeat == last, "zero shutter must sample just once regardless of quality");
     settings.shutterFrames = 1;
     renderRgba(source.data(), blurred.data(), 4, 1, 0.5, 1, settings, motion, nullptr);
     renderRgba(source.data(), repeat.data(), 4, 1, 0.5, 1, settings, motion, nullptr);

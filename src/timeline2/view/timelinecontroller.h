@@ -98,6 +98,8 @@ public:
     /** @brief Edit an item's in/out points with a dialog
      */
     Q_INVOKABLE void editItemDuration();
+    Q_INVOKABLE void activateClip(int clipId = -1);
+    Q_INVOKABLE void showQuickEffects(int clipId = -1);
     /** @brief Edit a title clip with a title widget
      */
     Q_INVOKABLE void editTitleClip(int itemId = -1);
@@ -738,7 +740,11 @@ public:
     std::pair<int, int> selectionInOut() const;
     /** @brief Create a mix transition with currently selected clip. If delta = -1, mix with previous clip, +1 with next clip and 0 will check cursor position*/
     Q_INVOKABLE void mixClip(int cid = -1, int delta = 0);
-    Q_INVOKABLE bool canAddCutTransition(int incomingClipId) const;
+    bool canAddCutTransition(int incomingClipId) const;
+    /** @brief Return the incoming clip for each usable cut, in timeline order. */
+    QList<int> transitionCuts(int clipId) const;
+    Q_INVOKABLE int cutTransitionAt(int trackId, double frame, double tolerance) const;
+    void chooseClipTransition(int clipId);
     Q_INVOKABLE void chooseCutTransition(int incomingClipId);
     /** @brief Temporarily un/plug a list of clips in timeline. */
     void temporaryUnplug(const QList<int> &clipIds, bool hide);

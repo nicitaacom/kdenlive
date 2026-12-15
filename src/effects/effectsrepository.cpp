@@ -12,6 +12,7 @@
 #include <QApplication>
 #include <QDir>
 #include <QFile>
+#include <QRegularExpression>
 #include <QSet>
 #include <QStandardPaths>
 #include <QTextStream>
@@ -20,6 +21,9 @@
 #include <KMessageBox>
 
 #include <mlt++/Mlt.h>
+
+#include <algorithm>
+#include <limits>
 
 std::unique_ptr<EffectsRepository> EffectsRepository::instance;
 std::once_flag EffectsRepository::m_onceFlag;
@@ -392,6 +396,72 @@ QPair<QString, QString> EffectsRepository::reloadCustom(const QString &path)
         result.second = custom.second.mltId;
     }
     return result;
+}
+
+QVector<EffectsRepository::CutTransition> EffectsRepository::cutTransitions() const
+{
+    const auto assets = getNames();
+    QMap<QString, QString> incoming;
+    QMultiMap<QString, QString> incomingByNumber;
+    static const QRegularExpression numberPattern(QStringLiteral("^\\s*(\\d+)\\.(\\d+)\\b"));
+    for (const auto &asset : assets) {
+        const auto &xml = m_assets.at(asset.first).xml;
+        if (xml.attribute(QStringLiteral("nativePresetVersion")) == QLatin1String("1") &&
+            xml.attribute(QStringLiteral("transitionRole")) == QLatin1String("in")) {
+            const QString name = xml.firstChildElement(QStringLiteral("name")).text();
+            incoming.insert(name, asset.first);
+            const auto number = numberPattern.match(name);
+            if (number.hasMatch()) {
+                incomingByNumber.insert(number.captured(1) + QLatin1Char('.') + number.captured(2), asset.first);
+            }
+        }
+    }
+    QVector<CutTransition> transitions;
+    for (const auto &asset : assets) {
+        const auto &xml = m_assets.at(asset.first).xml;
+        if (xml.attribute(QStringLiteral("nativePresetVersion")) != QLatin1String("1") ||
+            xml.attribute(QStringLiteral("transitionRole")) != QLatin1String("out")) {
+            continue;
+        }
+        const QString rawName = xml.firstChildElement(QStringLiteral("name")).text();
+        if (!rawName.contains(QLatin1String("(1)"))) {
+            continue;
+        }
+        QString pairName = rawName;
+        pairName.replace(QLatin1String("(1)"), QLatin1String("(2)"));
+        QString incomingId = incoming.value(pairName);
+        const auto number = numberPattern.match(rawName);
+        if (incomingId.isEmpty() && number.hasMatch()) {
+            // Several source pairs use different durations, spelling or A/B
+            // suffixes. Only fall back to the catalog number if it is unique.
+            const auto candidates = incomingByNumber.values(number.captured(1) + QLatin1Char('.') + number.captured(2));
+            if (candidates.size() == 1) {
+                incomingId = candidates.constFirst();
+            }
+        }
+        if (incomingId.isEmpty()) {
+            continue;
+        }
+        QString displayName = asset.second;
+        displayName.replace(QLatin1String(" (1)"), QString());
+        const int camera = xml.attribute(QStringLiteral("cameraPreset")).toInt();
+        const int frames = xml.attribute(QStringLiteral("transitionFrames")).toInt() +
+                           m_assets.at(incomingId).xml.attribute(QStringLiteral("transitionFrames")).toInt();
+        transitions.push_back({asset.first, incomingId, displayName,
+                               camera ? -1 : number.hasMatch() ? number.captured(1).toInt() : std::numeric_limits<int>::max(),
+                               camera ? camera : number.hasMatch() ? number.captured(2).toInt() : std::numeric_limits<int>::max(), camera, frames});
+    }
+    std::sort(transitions.begin(), transitions.end(), [](const CutTransition &a, const CutTransition &b) {
+        if (a.family != b.family) {
+            return a.family < b.family;
+        }
+        if (a.number != b.number) {
+            return a.number < b.number;
+        }
+        const int nameOrder = QString::localeAwareCompare(a.name, b.name);
+        return nameOrder == 0 ? a.outgoingId < b.outgoingId : nameOrder < 0;
+    });
+    return transitions;
 }
 
 bool EffectsRepository::isGroup(const QString &assetId) const

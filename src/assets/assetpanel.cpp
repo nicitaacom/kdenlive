@@ -4,6 +4,11 @@
 */
 
 #include "assetpanel.hpp"
+#include "bin/bin.h"
+#include "bin/projectclip.h"
+#include "cliptools/animationpanel.h"
+#include "cliptools/cliptool.h"
+#include "cliptools/transitionduration.h"
 #include "core.h"
 #include "definitions.h"
 #include "effects/effectsrepository.hpp"
@@ -12,8 +17,10 @@
 #include "effects/effectstack/view/effectstackview.hpp"
 #include "effects/effectstack/view/maskmanager.hpp"
 #include "kdenlivesettings.h"
+#include "mainwindow.h"
 #include "model/assetparametermodel.hpp"
 #include "monitor/monitor.h"
+#include "timeline2/view/timelinewidget.h"
 #include "transitions/transitionsrepository.hpp"
 #include "transitions/view/mixstackview.hpp"
 #include "transitions/view/transitionstackview.hpp"
@@ -31,28 +38,35 @@
 #include <KSqueezedTextLabel>
 #include <QApplication>
 #include <QComboBox>
+#include <QDoubleSpinBox>
 #include <QFontDatabase>
 #include <QFormLayout>
 #include <QGridLayout>
 #include <QHBoxLayout>
+#include <QInputDialog>
+#include <QKeyEvent>
 #include <QLabel>
 #include <QLineEdit>
 #include <QListWidget>
 #include <QMenu>
 #include <QMovie>
 #include <QPainter>
+#include <QPixmapCache>
 #include <QPushButton>
-#include <QRegularExpression>
 #include <QScrollArea>
 #include <QScrollBar>
-#include <QShortcut>
 #include <QStandardPaths>
+#include <QTabBar>
 #include <QToolBar>
 #include <QToolButton>
 #include <QVBoxLayout>
 #include <algorithm>
-#include <limits>
 #include <utility>
+
+namespace {
+enum TransitionRole { OutgoingId = Qt::UserRole, IncomingId, PreviewFile, CameraPreset, Poster };
+enum TransitionCategory { AllMoves, Pan, Rotate, Zoom };
+}
 
 AssetPanel::AssetPanel(QWidget *parent)
     : QWidget(parent)
@@ -66,6 +80,18 @@ AssetPanel::AssetPanel(QWidget *parent)
 {
     auto *buttonToolbar = new QToolBar(this);
     m_titleAction = buttonToolbar->addWidget(m_assetTitle);
+    m_assetTitle->setTextFormat(Qt::PlainText);
+    // Renaming a title keeps the same stack. Refresh just its heading so
+    // changing the text or undoing an edit preserves every open effect.
+    connect(pCore->bin(), &Bin::clipNameChanged, this, [this](int binId, const QString &name) {
+        const auto owner = m_effectStackWidget->stackOwner();
+        if (owner.type == KdenliveObjectType::BinClip && owner.itemId == binId) {
+            m_assetTitle->setText(i18n("Bin %1 effects", name));
+        } else if (owner.type == KdenliveObjectType::TimelineClip && pCore->getTimelineClipBinId(owner) == QString::number(binId)) {
+            const auto clip = pCore->bin()->getBinClip(QString::number(binId));
+            m_assetTitle->setText(i18n("%1 effects", clip ? clip->timelineName() : name));
+        }
+    }, Qt::QueuedConnection);
     int size = style()->pixelMetric(QStyle::PM_SmallIconSize);
     QSize iconSize(size, size);
     buttonToolbar->setIconSize(iconSize);
@@ -168,6 +194,31 @@ AssetPanel::AssetPanel(QWidget *parent)
     connect(m_timelineButton, &KDualAction::activeChangedByUser, this, &AssetPanel::showKeyframes);
     buttonToolbar->addAction(m_timelineButton);
     m_lay->addWidget(buttonToolbar);
+    m_clipActions = new QWidget(this);
+    m_clipActions->setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Fixed);
+    auto *actions = new QHBoxLayout(m_clipActions);
+    actions->setContentsMargins(5, 3, 5, 5);
+    auto *addEffect = new QPushButton(i18n("+ Effect"), m_clipActions);
+    addEffect->setToolTip(i18n("Add a clip effect or animation"));
+    m_addTransition = new QPushButton(i18n("+ Transition"), m_clipActions);
+    m_addTransition->setToolTip(i18n("Preview and add a transition between clips"));
+    actions->addWidget(addEffect);
+    actions->addWidget(m_addTransition);
+    m_clipActions->hide();
+    connect(addEffect, &QPushButton::clicked, this, [this] {
+        const auto owner = m_effectStackWidget->stackOwner();
+        if (owner.uuid == pCore->currentTimelineId()) {
+            ClipTools::showQuickEffects(pCore->window()->getCurrentTimeline(), owner.itemId);
+        }
+    });
+    connect(m_addTransition, &QPushButton::clicked, this, [this] {
+        const auto owner = m_effectStackWidget->stackOwner();
+        auto *timeline = pCore->window()->getCurrentTimeline();
+        if (timeline && timeline->model()->uuid() == owner.uuid) {
+            timeline->controller()->chooseClipTransition(owner.itemId);
+        }
+    });
+    m_lay->addWidget(m_clipActions);
     m_lay->setContentsMargins(0, 0, 0, 0);
     m_lay->setSpacing(0);
     auto *content = new QGridLayout(m_container);
@@ -181,19 +232,46 @@ AssetPanel::AssetPanel(QWidget *parent)
     lay->addWidget(m_maskManager);
     m_cutTransitions = new QWidget(m_container);
     auto *cutLayout = new QVBoxLayout(m_cutTransitions);
-    cutLayout->setContentsMargins(12, 12, 12, 12);
+    cutLayout->setContentsMargins(6, 4, 6, 6);
+    auto *back = new QToolButton(m_cutTransitions);
+    back->setIcon(QIcon::fromTheme(QStringLiteral("go-previous")));
+    back->setToolTip(i18n("Back to effects (Esc)"));
+    back->setAccessibleName(i18n("Back to effects"));
+    connect(back, &QToolButton::clicked, this, &AssetPanel::closeCutTransitions);
     m_cutTransitionSearch = new QLineEdit(m_cutTransitions);
     m_cutTransitionSearch->setPlaceholderText(i18n("Search transitions"));
     m_cutTransitionSearch->setClearButtonEnabled(true);
-    auto *findTransition = new QShortcut(QKeySequence::Find, m_cutTransitions);
-    findTransition->setContext(Qt::WidgetWithChildrenShortcut);
-    connect(findTransition, &QShortcut::activated, m_cutTransitionSearch, qOverload<>(&QLineEdit::setFocus));
+    m_cutTransitionSearch->setToolTip(i18n("Find a transition (Ctrl+F)"));
     m_cutTransitionList = new QListWidget(m_cutTransitions);
     auto *applyTransition = new QPushButton(i18n("Add Transition"), m_cutTransitions);
     auto *cutSearchLayout = new QHBoxLayout;
+    cutSearchLayout->addWidget(back);
     cutSearchLayout->addWidget(m_cutTransitionSearch, 1);
     cutSearchLayout->addWidget(applyTransition);
     cutLayout->addLayout(cutSearchLayout);
+    applyTransition->setToolTip(i18n("Add the selected transition (Ctrl+Enter)"));
+    m_cutHint = new QLabel(m_cutTransitions);
+    m_cutHint->setWordWrap(true);
+    m_cutHint->setText(i18n("To add a transition, place two clips side by side on an unlocked video track."));
+    cutLayout->addWidget(m_cutHint);
+    m_cutCategories = new QTabBar(m_cutTransitions);
+    // Keep Alt+D and Ctrl+Enter in the picker after a category click.
+    m_cutCategories->setFocusPolicy(Qt::StrongFocus);
+    m_cutCategories->addTab(i18n("All"));
+    m_cutCategories->addTab(i18n("Pan"));
+    m_cutCategories->addTab(i18n("Rotate"));
+    m_cutCategories->addTab(i18n("Zoom"));
+    cutLayout->addWidget(m_cutCategories);
+    auto *timing = new QHBoxLayout;
+    auto *durationLabel = new QLabel(i18n("Duration"), m_cutTransitions);
+    m_cutDuration = ClipTools::transitionDurationBox(m_cutTransitions);
+    m_cutDuration->setToolTip(i18n("Total time across both clips, from 1 to 5 seconds (Alt+D)"));
+    m_cutDuration->setAccessibleName(durationLabel->text());
+    auto *timingHint = new QLabel(m_cutTransitions);
+    timing->addWidget(durationLabel);
+    timing->addWidget(m_cutDuration);
+    timing->addWidget(timingHint, 1);
+    cutLayout->addLayout(timing);
     cutLayout->addWidget(m_cutTransitionList, 1);
     m_cutTransitionList->setViewMode(QListView::IconMode);
     m_cutTransitionList->setResizeMode(QListView::Adjust);
@@ -202,18 +280,50 @@ AssetPanel::AssetPanel(QWidget *parent)
     m_cutTransitionList->setGridSize(QSize(160, 118));
     m_cutTransitionList->setWordWrap(true);
     m_cutTransitionList->setMouseTracking(true);
+    QWidget::setTabOrder(m_cutTransitionSearch, m_cutDuration);
+    QWidget::setTabOrder(m_cutDuration, m_cutTransitionList);
+    QWidget::setTabOrder(m_cutTransitionList, applyTransition);
+    for (auto *child : m_cutTransitions->findChildren<QWidget *>()) {
+        child->installEventFilter(this);
+    }
+    auto updateTiming = [this, timingHint, applyTransition] {
+        const auto *item = m_cutTransitionList->currentItem();
+        applyTransition->setVisible(bool(m_applyCutTransition));
+        applyTransition->setEnabled(item && !item->isHidden());
+        if (!item || item->isHidden()) {
+            timingHint->setText(i18n("No matches"));
+            return;
+        }
+        const int frames = std::max(2, qRound(m_cutDuration->value() * pCore->getCurrentFps()));
+        timingHint->setText(i18n("%1 frames · 1–5 s", frames));
+    };
+    connect(m_cutTransitionList, &QListWidget::currentRowChanged, this, updateTiming);
+    connect(m_cutDuration, &QDoubleSpinBox::valueChanged, this, updateTiming);
     m_cutPreview = new QMovie(this);
     connect(m_cutPreview, &QMovie::frameChanged, this, [this]() {
         if (m_previewItem) {
             m_previewItem->setIcon(QIcon(m_cutPreview->currentPixmap()));
         }
     });
+    m_cameraPreview.setInterval(16);
+    connect(&m_cameraPreview, &QTimer::timeout, this, [this] {
+        if (m_previewItem) {
+            const auto preset = ClipTools::Preset(m_previewItem->data(CameraPreset).toInt());
+            const int duration = qRound(m_cutDuration->value() * 1000);
+            const auto elapsed = m_cameraClock.elapsed() % (duration + 300);
+            const auto image = ClipTools::cameraPreview(preset, double(elapsed - 150) / duration);
+            m_previewItem->setIcon(QIcon(QPixmap::fromImage(image)));
+        }
+    });
+    connect(m_cutTransitionList, &QListWidget::viewportEntered, this, &AssetPanel::stopCutPreview);
     connect(m_cutTransitionList, &QListWidget::itemEntered, this, [this](QListWidgetItem *item) {
-        m_cutPreview->stop();
-        m_previewItem = nullptr;
-        const QString file = item->data(Qt::UserRole + 2).toString();
-        if (!file.isEmpty()) {
-            m_previewItem = item;
+        stopCutPreview();
+        m_previewItem = item;
+        const QString file = item->data(PreviewFile).toString();
+        if (item->data(CameraPreset).isValid()) {
+            m_cameraClock.start();
+            m_cameraPreview.start();
+        } else if (!file.isEmpty()) {
             m_cutPreview->setFileName(file);
             m_cutPreview->start();
         }
@@ -252,33 +362,22 @@ AssetPanel::AssetPanel(QWidget *parent)
     styleEmptyState();
     connect(pCore.get(), &Core::updatePalette, this, styleEmptyState);
 
-    connect(m_cutTransitionSearch, &QLineEdit::textChanged, this, [this](const QString &text) {
-        for (int i = 0; i < m_cutTransitionList->count(); ++i) {
-            auto *item = m_cutTransitionList->item(i);
-            item->setHidden(!item->text().contains(text, Qt::CaseInsensitive));
+    connect(m_cutTransitionSearch, &QLineEdit::textChanged, this, &AssetPanel::filterCutTransitions);
+    connect(m_cutCategories, &QTabBar::currentChanged, this, &AssetPanel::filterCutTransitions);
+    connect(applyTransition, &QPushButton::clicked, this, &AssetPanel::applyCutTransition);
+    connect(m_cutTransitionList, &QListWidget::itemActivated, this, [this](QListWidgetItem *item) {
+        if (!item || !m_applyCutTransition) return;
+        stopCutPreview();
+        bool accepted = false;
+        const auto seconds = QInputDialog::getDouble(this, i18n("Transition Duration"), i18n("%1 — duration in seconds (1–5)", item->text()),
+                                                     m_cutDuration->value(), ClipTools::MinTransitionSeconds, ClipTools::MaxTransitionSeconds,
+                                                     2, &accepted, Qt::WindowFlags(), .05);
+        if (accepted && m_applyCutTransition && m_cutTransitionList->currentItem() == item) {
+            m_cutDuration->setValue(seconds);
+            applyCutTransition();
         }
     });
-    auto applySelected = [this]() {
-        auto *item = m_cutTransitionList->currentItem();
-        if (!item || item->isHidden() || !m_applyCutTransition) {
-            return;
-        }
-        const QString outgoing = item->data(Qt::UserRole).toString();
-        const QString incoming = item->data(Qt::UserRole + 1).toString();
-        auto apply = std::exchange(m_applyCutTransition, {});
-        apply(outgoing, incoming);
-    };
-    connect(applyTransition, &QPushButton::clicked, this, applySelected);
-    connect(m_cutTransitionList, &QListWidget::itemDoubleClicked, this, [applySelected](QListWidgetItem *) { applySelected(); });
-    connect(m_cutTransitionSearch, &QLineEdit::returnPressed, this, [this, applySelected]() {
-        for (int i = 0; i < m_cutTransitionList->count(); ++i) {
-            if (!m_cutTransitionList->item(i)->isHidden()) {
-                m_cutTransitionList->setCurrentRow(i);
-                applySelected();
-                break;
-            }
-        }
-    });
+    connect(m_cutTransitionSearch, &QLineEdit::returnPressed, this, &AssetPanel::applyCutTransition);
     m_sc = new QScrollArea;
     m_sc->setHorizontalScrollBarPolicy(Qt::ScrollBarAsNeeded);
     m_sc->setVerticalScrollBarPolicy(Qt::ScrollBarAsNeeded);
@@ -324,14 +423,103 @@ AssetPanel::AssetPanel(QWidget *parent)
     connect(&m_dragScrollTimer, &QTimer::timeout, this, &AssetPanel::checkDragScroll);
 }
 
-void AssetPanel::showCutTransitions(std::function<void(const QString &, const QString &)> apply)
+bool AssetPanel::eventFilter(QObject *watched, QEvent *event)
 {
+    if ((event->type() == QEvent::Leave || event->type() == QEvent::Hide) && watched == m_cutTransitionList->viewport()) {
+        stopCutPreview();
+    }
+    // Reserve these keys only in the picker. In the rest of the window
+    // Ctrl+Enter opens Render and Alt+D edits the selected clip's duration.
+    if (event->type() == QEvent::ShortcutOverride || event->type() == QEvent::KeyPress) {
+        const auto *key = static_cast<QKeyEvent *>(event);
+        const auto mods = key->modifiers() & ~Qt::KeypadModifier;
+        const bool apply = mods == Qt::ControlModifier && (key->key() == Qt::Key_Return || key->key() == Qt::Key_Enter);
+        const bool cancel = mods == Qt::NoModifier && key->key() == Qt::Key_Escape;
+        const bool duration = mods == Qt::AltModifier && key->key() == Qt::Key_D;
+        const bool find = key->matches(QKeySequence::Find);
+        if (apply || cancel || duration || find) {
+            event->accept();
+            if (event->type() == QEvent::KeyPress && !key->isAutoRepeat()) {
+                if (apply) {
+                    m_cutDuration->interpretText();
+                    applyCutTransition();
+                } else if (cancel) {
+                    closeCutTransitions();
+                } else if (duration) {
+                    m_cutDuration->setFocus();
+                    m_cutDuration->selectAll();
+                } else {
+                    m_cutTransitionSearch->setFocus();
+                    m_cutTransitionSearch->selectAll();
+                }
+            }
+            return true;
+        }
+    }
+    return QWidget::eventFilter(watched, event);
+}
+
+void AssetPanel::applyCutTransition()
+{
+    const auto *item = m_cutTransitionList->currentItem();
+    if (!item || item->isHidden() || !m_applyCutTransition) return;
+    const QString outgoing = item->data(OutgoingId).toString();
+    const QString incoming = item->data(IncomingId).toString();
+    const double seconds = m_cutDuration->value();
+    auto apply = std::exchange(m_applyCutTransition, {});
+    apply(outgoing, incoming, std::max(2, qRound(seconds * pCore->getCurrentFps())));
+}
+
+void AssetPanel::stopCutPreview()
+{
+    m_cameraPreview.stop();
+    m_cutPreview->stop();
+    if (auto *item = std::exchange(m_previewItem, nullptr)) {
+        item->setIcon(item->data(Poster).value<QIcon>());
+    }
+}
+
+void AssetPanel::closeCutTransitions()
+{
+    const auto origin = m_cutOrigin;
+    clear();
+    auto *timeline = pCore->window()->getCurrentTimeline();
+    if (timeline && timeline->model()->uuid() == origin.uuid && timeline->model()->isClip(origin.itemId)) {
+        timeline->controller()->showAsset(origin.itemId);
+    }
+    pCore->window()->focusTimeline();
+}
+
+void AssetPanel::filterCutTransitions()
+{
+    stopCutPreview();
+    const auto text = m_cutTransitionSearch->text().trimmed();
+    const int category = m_cutCategories->currentIndex();
+    int first = -1;
+    for (int i = 0; i < m_cutTransitionList->count(); ++i) {
+        auto *item = m_cutTransitionList->item(i);
+        const auto preset = ClipTools::Preset(item->data(CameraPreset).toInt());
+        const bool rotate = preset == ClipTools::Preset::RollLeft || preset == ClipTools::Preset::RollRight;
+        const bool matches = category == AllMoves || (category == Pan && ClipTools::isCamera(preset) && !rotate) ||
+                             (category == Rotate && (rotate || item->text().contains(QLatin1String("spin"), Qt::CaseInsensitive) ||
+                                                     item->text().contains(QLatin1String("rotat"), Qt::CaseInsensitive))) ||
+                             (category == Zoom && item->text().contains(QLatin1String("zoom"), Qt::CaseInsensitive));
+        item->setHidden(!matches || !item->text().contains(text, Qt::CaseInsensitive));
+        if (first < 0 && !item->isHidden()) first = i;
+    }
+    m_cutTransitionList->setCurrentRow(first);
+    m_cutTransitionList->scrollToTop();
+}
+
+void AssetPanel::showCutTransitions(std::function<void(const QString &, const QString &, int)> apply, const QString &cutTime)
+{
+    m_cutOrigin = m_effectStackWidget->stackOwner();
     clear();
     m_applyCutTransition = std::move(apply);
-    m_cutTransitionSearch->clear();
-    m_cutPreview->stop();
-    m_previewItem = nullptr;
     m_cutTransitionList->clear();
+    m_cutTransitionSearch->clear();
+    m_cutCategories->setCurrentIndex(AllMoves);
+    m_cutHint->setVisible(!m_applyCutTransition);
     QPixmap noPreview(144, 81);
     noPreview.fill(palette().alternateBase().color());
     {
@@ -339,88 +527,37 @@ void AssetPanel::showCutTransitions(std::function<void(const QString &, const QS
         painter.setPen(palette().text().color());
         painter.drawText(noPreview.rect(), Qt::AlignCenter, i18n("No preview"));
     }
-    const auto assets = EffectsRepository::get()->getNames();
-    QMap<QString, QString> incoming;
-    QMultiMap<QString, QString> incomingByNumber;
-    static const QRegularExpression numberPattern(QStringLiteral("^\\s*(\\d+)\\.(\\d+)\\b"));
-    for (const auto &asset : assets) {
-        const QDomElement xml = EffectsRepository::get()->getXml(asset.first);
-        if (xml.attribute(QStringLiteral("nativePresetVersion")) == QLatin1String("1") &&
-            xml.attribute(QStringLiteral("transitionRole")) == QLatin1String("in")) {
-            const QString name = xml.firstChildElement(QStringLiteral("name")).text();
-            incoming.insert(name, asset.first);
-            const auto number = numberPattern.match(name);
-            if (number.hasMatch()) {
-                incomingByNumber.insert(number.captured(1) + QLatin1Char('.') + number.captured(2), asset.first);
-            }
-        }
-    }
-    struct CutTransition {
-        QString outgoingId;
-        QString incomingId;
-        QString name;
-        int family;
-        int number;
-    };
-    QVector<CutTransition> transitions;
-    for (const auto &asset : assets) {
-        const QDomElement xml = EffectsRepository::get()->getXml(asset.first);
-        if (xml.attribute(QStringLiteral("nativePresetVersion")) != QLatin1String("1") ||
-            xml.attribute(QStringLiteral("transitionRole")) != QLatin1String("out")) {
-            continue;
-        }
-        const QString rawName = xml.firstChildElement(QStringLiteral("name")).text();
-        if (!rawName.contains(QLatin1String("(1)"))) {
-            continue;
-        }
-        QString pairName = rawName;
-        pairName.replace(QLatin1String("(1)"), QLatin1String("(2)"));
-        QString incomingId = incoming.value(pairName);
-        const auto number = numberPattern.match(rawName);
-        if (incomingId.isEmpty() && number.hasMatch()) {
-            // Several source pairs use different durations, spelling or A/B
-            // suffixes. Only fall back to the catalog number if it is unique.
-            const auto candidates = incomingByNumber.values(number.captured(1) + QLatin1Char('.') + number.captured(2));
-            if (candidates.size() == 1) {
-                incomingId = candidates.constFirst();
-            }
-        }
-        if (incomingId.isEmpty()) {
-            continue;
-        }
-        QString displayName = asset.second;
-        displayName.replace(QLatin1String(" (1)"), QString());
-        transitions.push_back({asset.first, incomingId, displayName,
-                               number.hasMatch() ? number.captured(1).toInt() : std::numeric_limits<int>::max(),
-                               number.hasMatch() ? number.captured(2).toInt() : std::numeric_limits<int>::max()});
-    }
-    std::sort(transitions.begin(), transitions.end(), [](const CutTransition &a, const CutTransition &b) {
-        if (a.family != b.family) {
-            return a.family < b.family;
-        }
-        if (a.number != b.number) {
-            return a.number < b.number;
-        }
-        const int nameOrder = QString::localeAwareCompare(a.name, b.name);
-        return nameOrder == 0 ? a.outgoingId < b.outgoingId : nameOrder < 0;
-    });
-    for (const auto &transition : std::as_const(transitions)) {
+    const auto transitions = EffectsRepository::get()->cutTransitions();
+    for (const auto &transition : transitions) {
         auto *item = new QListWidgetItem(transition.name, m_cutTransitionList);
-        item->setData(Qt::UserRole, transition.outgoingId);
-        item->setData(Qt::UserRole + 1, transition.incomingId);
-        const QString preview = QStandardPaths::locate(QStandardPaths::AppDataLocation,
-            QStringLiteral("transitions/previews/native/%1.gif").arg(transition.outgoingId));
-        item->setData(Qt::UserRole + 2, preview);
-        QMovie firstFrame(preview);
-        if (!preview.isEmpty() && firstFrame.jumpToFrame(0)) {
-            item->setIcon(QIcon(firstFrame.currentPixmap()));
-            item->setToolTip(i18n("Hover to preview"));
+        item->setData(OutgoingId, transition.outgoingId);
+        item->setData(IncomingId, transition.incomingId);
+        QPixmap poster;
+        if (ClipTools::isCamera(ClipTools::Preset(transition.camera))) {
+            item->setData(CameraPreset, transition.camera);
+            poster = QPixmap::fromImage(ClipTools::cameraPreview(ClipTools::Preset(transition.camera), .395));
         } else {
-            item->setIcon(QIcon(noPreview));
-            item->setToolTip(i18n("Preview not available"));
+            const QString preview = QStandardPaths::locate(QStandardPaths::AppDataLocation,
+                QStringLiteral("transitions/previews/native/%1.gif").arg(transition.outgoingId));
+            item->setData(PreviewFile, preview);
+            if (!preview.isEmpty() && !QPixmapCache::find(preview, &poster)) {
+                QMovie firstFrame(preview);
+                if (firstFrame.jumpToFrame(0)) {
+                    poster = firstFrame.currentPixmap();
+                    QPixmapCache::insert(preview, poster);
+                }
+            }
+        }
+        item->setIcon(QIcon(poster.isNull() ? noPreview : poster));
+        item->setData(Poster, item->icon());
+        // Keep the playing preview and its caption visible. Only truncated
+        // names need a tooltip.
+        if (m_cutTransitionList->fontMetrics().horizontalAdvance(transition.name) > m_cutTransitionList->iconSize().width()) {
+            item->setToolTip(transition.name);
         }
     }
-    m_assetTitle->setText(i18n("Add Transition"));
+    m_cutTransitionList->setCurrentRow(0);
+    m_assetTitle->setText(cutTime.isEmpty() ? i18n("Transitions") : i18n("Transition at %1", cutTime));
     m_titleAction->setVisible(true);
     m_cutTransitions->setVisible(true);
     updateEmptyState();
@@ -581,6 +718,7 @@ void AssetPanel::clear()
         processSplitEffect(false);
     }
     m_titleAction->setVisible(false);
+    m_clipActions->hide();
     m_switchAction->setVisible(false);
     m_transitionWidget->setVisible(false);
     m_transitionWidget->unsetModel();
@@ -588,8 +726,7 @@ void AssetPanel::clear()
     m_mixWidget->unsetModel();
     m_maskManager->setVisible(false);
     m_cutTransitions->setVisible(false);
-    m_cutPreview->stop();
-    m_previewItem = nullptr;
+    stopCutPreview();
     m_applyCutTransition = {};
     m_effectStackWidget->setVisible(false);
     m_splitButton->setVisible(false);
@@ -608,11 +745,16 @@ void AssetPanel::clear()
 void AssetPanel::updateEmptyState()
 {
     const bool showStack = !m_effectStackWidget->isHidden();
+    const auto owner = m_effectStackWidget->stackOwner();
+    const bool clip = showStack && owner.type == KdenliveObjectType::TimelineClip;
+    m_clipActions->setVisible(clip);
+    m_addTransition->setVisible(clip && pCore->assetHasAV(owner).second);
     const bool showPlaceholder = m_transitionWidget->isHidden() && m_mixWidget->isHidden() && m_maskManager->isHidden() && m_cutTransitions->isHidden()
         && (!showStack || !m_effectStackWidget->hasVisibleControls());
 
     if (showPlaceholder) {
-        m_emptyStateHint->setText(showStack ? i18n("Choose an effect to add it here.") : i18n("Select a clip, track, or composition."));
+        m_emptyStateHint->setText(clip ? i18n("Use + Effect to add an effect or animation.") :
+                                  showStack ? i18n("Choose an effect to add it here.") : i18n("Select a clip, track, or composition."));
         m_emptyState->raise();
     }
     m_emptyState->setVisible(showPlaceholder);

@@ -1,0 +1,30 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE kpartgui>
+<effect xmlns="https://www.kdenlive.org" tag="kdenlive_clip_animation" id="clip_animation" type="video" requires_in_out="1" unique="1">
+    <name>Clip Animation</name>
+    <aliases>Animate; Entrance; Exit; Slide; Whoosh; Pop; Bounce; Combo</aliases>
+    <description>Animate images, titles and video. Combo joins the entrance and exit without a pause. Separate In and Out run at opposite ends of the clip.</description>
+    <author>Kdenlive</author>
+    <parameter type="list" name="animation_timing" default="0" paramlist="0;1;2;3">
+        <name>Timing</name>
+        <paramlistdisplay>Automatic,Separate In and Out,Combo • Fit clip,Combo • Use durations</paramlistdisplay>
+    </parameter>
+    <parameter type="list" name="preset_in" default="1" paramlist="0;1;2;3;4;5;6;7;8;9;10;11;12;13;14;15;16;17;18;19;20">
+        <name>In</name>
+        <paramlistdisplay>None,Fade,Pop,From right,From left,From bottom,From top,Zoom in,Zoom out,Whoosh from right,Whoosh from left,Rise,Bounce,Spin,Swing,Pan left,Pan right,Pan up,Pan down,Rotate right,Rotate left</paramlistdisplay>
+    </parameter>
+    <parameter type="constant" name="in_ms" min="40" max="5000" default="500" suffix=" ms">
+        <name>In duration</name>
+    </parameter>
+    <parameter type="list" name="preset_out" default="0" paramlist="0;1;2;3;4;5;6;7;8;9;10;11;12;13;14;15;16;17;18;19;20">
+        <name>Out</name>
+        <paramlistdisplay>None,Fade,Pop,To right,To left,To bottom,To top,Zoom out,Zoom in,Whoosh to right,Whoosh to left,Sink,Bounce,Spin,Swing,Pan right,Pan left,Pan down,Pan up,Rotate left,Rotate right</paramlistdisplay>
+    </parameter>
+    <parameter type="constant" name="out_ms" min="40" max="5000" default="500" suffix=" ms">
+        <name>Out duration</name>
+    </parameter>
+    <parameter type="list" name="easing" default="0" paramlist="0;1;2">
+        <name>Easing</name>
+        <paramlistdisplay>Natural,Smooth,Linear</paramlistdisplay>
+    </parameter>
+</effect>

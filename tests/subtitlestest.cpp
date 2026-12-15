@@ -7,12 +7,76 @@
 #include "test_utils.hpp"
 // test specific headers
 #include "core.h"
+#include "cliptools/captionplan.h"
 #include "definitions.h"
 #include "doc/docundostack.hpp"
 #include "doc/kdenlivedoc.h"
+#include <QTemporaryDir>
 #include <qjsonarray.h>
 
 using namespace fakeit;
+
+TEST_CASE("Caption splitting and timing", "[Subtitles][Captions]")
+{
+    using namespace ClipTools;
+    const auto text = QStringLiteral("  First line.  Second sentence\n\nThree ");
+    const auto lines = splitCaptions(text, CaptionSplit::Lines);
+    REQUIRE(lines == QStringList({QStringLiteral("First line.  Second sentence"), QStringLiteral("Three")}));
+    REQUIRE(splitCaptions(text, CaptionSplit::Phrases).size() == 3);
+    REQUIRE(splitCaptions(text, CaptionSplit::Single) == QStringList({text.trimmed()}));
+    REQUIRE(splitCaptions(QStringLiteral("  \n\n "), CaptionSplit::Single).isEmpty());
+    const auto cues = timeCaptions(lines, 89, 217, 0, 29.97);
+    REQUIRE(cues.size() == 2);
+    CHECK(cues.first().start == 89);
+    CHECK(cues.first().end == cues.last().start);
+    CHECK(cues.last().end == 217);
+    CHECK(cues.first().end - cues.first().start > cues.last().end - cues.last().start);
+    CHECK(timeCaptions(lines, 89, 90, 0, 25).isEmpty());
+    CHECK(timeCaptions(lines, 89, 91, 0, 25).last().start == 90);
+    CHECK(timeCaptions(lines, 19, 0, 50, 25).last().end == 119);
+}
+
+TEST_CASE("Caption effects round trip without polluting the text", "[Subtitles][Captions]")
+{
+    using ClipTools::CaptionStyle;
+    const QString words = QStringLiteral("Here,  {\\i1}we{\\i0} go!\nGrüße, e\u0301, 👩‍💻");
+    SubtitleEvent event(true, GenTime(3), QStringLiteral("Default"), QStringLiteral("Speaker"), 1, 2, 3, QString(), words);
+    const auto original = event.toString(0, GenTime(1));
+    CHECK(original.endsWith(words));
+    CHECK_FALSE(original.contains(QStringLiteral("KdenliveCaption")));
+    for (int i = CaptionStyle::None; i <= CaptionStyle::Typewriter; ++i) {
+        CaptionStyle style;
+        style.motion = CaptionStyle::Motion(i);
+        style.look = CaptionStyle::Gold;
+        style.alignment = 5;
+        style.sizePercent = 7;
+        style.durationMs = 550;
+        style.resolution = QSize(1080, 1920);
+        event.setCaptionStyle(style);
+        const auto dialogue = event.toString(2, GenTime(1));
+        REQUIRE(dialogue.contains(QStringLiteral("KdenliveCaption")));
+        CHECK(dialogue.contains(QStringLiteral("e\u0301")));
+        CHECK(dialogue.contains(QStringLiteral("👩‍💻")));
+        std::pair<int, GenTime> start;
+        const SubtitleEvent read(dialogue, 25, 1., &start);
+        REQUIRE(read == event);
+        CHECK(start.first == 2);
+        CHECK(start.second == GenTime(1));
+        CHECK(read.text() == words);
+        CHECK(read.toString(2, GenTime(1)) == dialogue);
+        auto shortCue = style.toAss(words, 40);
+        CHECK_FALSE(shortCue.contains(QStringLiteral("{KdReveal}")));
+        CHECK_FALSE(shortCue.contains(QStringLiteral("\\fad(")));
+        CHECK(CaptionStyle::fromAss(shortCue) == style);
+        CHECK(shortCue == words);
+    }
+    event.setCaptionStyle({});
+    CHECK(event.toString(0, GenTime(1)) == original);
+    QString unknown = QStringLiteral("{KdenliveCaption:2:1:0:2:0:0:1920:1080}{\\an2}original");
+    const auto untouched = unknown;
+    CHECK(CaptionStyle::fromAss(unknown).isDefault());
+    CHECK(unknown == untouched);
+}
 
 TEST_CASE("Read subtitle file", "[Subtitles]")
 {
@@ -38,6 +102,66 @@ TEST_CASE("Read subtitle file", "[Subtitles]")
 
     // Initialize subtitle model
     std::shared_ptr<SubtitleModel> subtitleModel = timeline->createSubtitleModel();
+
+    SECTION("Animated captions are one undoable edit and export as plain SRT")
+    {
+        using ClipTools::CaptionStyle;
+        CaptionStyle style;
+        style.motion = CaptionStyle::Words;
+        style.look = CaptionStyle::Outline;
+        SubtitleEvent first(true, GenTime(2), QStringLiteral("Default"), {}, 0, 0, 0, {}, QStringLiteral("Hello, world"));
+        first.setCaptionStyle(style);
+        auto second = first;
+        second.setEndTime(GenTime(5));
+        second.setText(QStringLiteral("Second line"));
+        const QList<std::pair<GenTime, SubtitleEvent>> captions{{GenTime(0), first}, {GenTime(2), second}};
+        const int before = undoStack->index();
+        REQUIRE(subtitleModel->addCaptions(0, captions));
+        REQUIRE(undoStack->index() == before + 1);
+        REQUIRE(subtitleModel->rowCount() == 2);
+        CHECK_FALSE(subtitleModel->addCaptions(0, captions));
+        CHECK_FALSE(subtitleModel->addCaptions(0, {{GenTime(1), first}}));
+        CHECK(undoStack->index() == before + 1);
+        undoStack->undo();
+        REQUIRE(subtitleModel->rowCount() == 0);
+        undoStack->redo();
+        REQUIRE(subtitleModel->rowCount() == 2);
+        REQUIRE(subtitleModel->getSubtitle(0, GenTime(2)) == second);
+        const int id = subtitleModel->getIdForStartPos(0, GenTime());
+        auto edited = first;
+        style.motion = CaptionStyle::Typewriter;
+        edited.setCaptionStyle(style);
+        edited.setText(QStringLiteral("Edited text"));
+        REQUIRE(subtitleModel->editCaptions({{id, edited}}));
+        REQUIRE(subtitleModel->getSubtitle(0, GenTime()) == edited);
+        undoStack->undo();
+        REQUIRE(subtitleModel->getSubtitle(0, GenTime()) == first);
+        undoStack->redo();
+        REQUIRE(subtitleModel->getSubtitle(0, GenTime()) == edited);
+        REQUIRE(subtitleModel->editSubtitle(id, QStringLiteral("A regular edit")));
+        CHECK(subtitleModel->getSubtitle(0, GenTime()).captionStyle() == style);
+        QTemporaryDir output;
+        REQUIRE(output.isValid());
+        QFile srt(output.filePath(QStringLiteral("plain.srt")));
+        REQUIRE(subtitleModel->saveSubtitleData(subtitleModel->toJson(), srt.fileName()) == 2);
+        REQUIRE(srt.open(QFile::ReadOnly));
+        const auto text = srt.readAll();
+        CHECK(text.contains("A regular edit"));
+        CHECK(text.contains("Second line"));
+        CHECK_FALSE(text.contains('{'));
+        QFile section(output.filePath(QStringLiteral("section.srt")));
+        subtitleModel->subtitleFileFromZone(50, 74, section.fileName());
+        REQUIRE(section.open(QFile::ReadOnly));
+        CHECK(section.readAll() == QByteArray("1\n00:00:00,000 --> 00:00:01,000\nSecond line\n\n"));
+        const auto ass = output.filePath(QStringLiteral("styled.ass"));
+        REQUIRE(subtitleModel->saveSubtitleData(subtitleModel->toJson(), ass) == 2);
+        subtitleModel->removeAllSubtitles();
+        subtitleModel->importSubtitle(ass);
+        REQUIRE(subtitleModel->rowCount() == 2);
+        CHECK(subtitleModel->getSubtitle(0, GenTime()).captionStyle() == style);
+        CHECK(subtitleModel->getSubtitle(0, GenTime(2)) == second);
+        subtitleModel->removeAllSubtitles();
+    }
 
     SECTION("Load a subtitle file")
     {

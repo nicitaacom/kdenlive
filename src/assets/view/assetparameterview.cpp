@@ -10,6 +10,7 @@
 #include "assets/model/assetparametermodel.hpp"
 #include "assets/view/widgets/abstractparamwidget.hpp"
 #include "assets/view/widgets/keyframecontainer.hpp"
+#include "cliptools/transitionduration.h"
 #include "core.h"
 #include "monitor/monitor.h"
 
@@ -159,6 +160,9 @@ void AssetParameterView::setModel(const std::shared_ptr<AssetParameterModel> &mo
             }
             m_widgets.push_back(w);
         }
+    }
+    if (paramTag == QLatin1String("kdenlive_camera_motion") && model->getOwnerId().type == KdenliveObjectType::TimelineClip) {
+        ClipTools::addCameraDuration(m_lay, model);
     }
     // Animated effect controls are added to the shared form layout by
     // KeyframeContainer::addParameter(). Reopening a project can create these

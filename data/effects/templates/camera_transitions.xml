@@ -1,0 +1,112 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!DOCTYPE kpartgui>
+<effecttemplates xmlns="https://www.kdenlive.org">
+  <effectgroup id="camera.pan-left.out" sourceId="camera.pan-left.out" nativePresetVersion="1" fitToEvent="1" transitionFrames="8" transitionRole="out" cameraPreset="15">
+    <name>Camera Pan Left (1)</name>
+    <category>Native transitions</category>
+    <description>Accelerate out of the first shot into the cut.</description>
+    <effect id="kdenlive_camera_motion">
+      <property name="camera_preset">15</property>
+      <property name="native_event_role">outgoing</property>
+    </effect>
+  </effectgroup>
+  <effectgroup id="camera.pan-left.in" sourceId="camera.pan-left.in" nativePresetVersion="1" fitToEvent="1" transitionFrames="25" transitionRole="in" cameraPreset="15">
+    <name>Camera Pan Left (2)</name>
+    <category>Native transitions</category>
+    <description>Glide into the second shot and settle into the original framing.</description>
+    <effect id="kdenlive_camera_motion">
+      <property name="camera_preset">15</property>
+      <property name="native_event_role">incoming</property>
+    </effect>
+  </effectgroup>
+  <effectgroup id="camera.pan-right.out" sourceId="camera.pan-right.out" nativePresetVersion="1" fitToEvent="1" transitionFrames="8" transitionRole="out" cameraPreset="16">
+    <name>Camera Pan Right (1)</name>
+    <category>Native transitions</category>
+    <description>Accelerate out of the first shot into the cut.</description>
+    <effect id="kdenlive_camera_motion">
+      <property name="camera_preset">16</property>
+      <property name="native_event_role">outgoing</property>
+    </effect>
+  </effectgroup>
+  <effectgroup id="camera.pan-right.in" sourceId="camera.pan-right.in" nativePresetVersion="1" fitToEvent="1" transitionFrames="25" transitionRole="in" cameraPreset="16">
+    <name>Camera Pan Right (2)</name>
+    <category>Native transitions</category>
+    <description>Glide into the second shot and settle into the original framing.</description>
+    <effect id="kdenlive_camera_motion">
+      <property name="camera_preset">16</property>
+      <property name="native_event_role">incoming</property>
+    </effect>
+  </effectgroup>
+  <effectgroup id="camera.pan-up.out" sourceId="camera.pan-up.out" nativePresetVersion="1" fitToEvent="1" transitionFrames="7" transitionRole="out" cameraPreset="17">
+    <name>Camera Pan Up (1)</name>
+    <category>Native transitions</category>
+    <description>Accelerate out of the first shot into the cut.</description>
+    <effect id="kdenlive_camera_motion">
+      <property name="camera_preset">17</property>
+      <property name="native_event_role">outgoing</property>
+    </effect>
+  </effectgroup>
+  <effectgroup id="camera.pan-up.in" sourceId="camera.pan-up.in" nativePresetVersion="1" fitToEvent="1" transitionFrames="27" transitionRole="in" cameraPreset="17">
+    <name>Camera Pan Up (2)</name>
+    <category>Native transitions</category>
+    <description>Glide into the second shot and settle into the original framing.</description>
+    <effect id="kdenlive_camera_motion">
+      <property name="camera_preset">17</property>
+      <property name="native_event_role">incoming</property>
+    </effect>
+  </effectgroup>
+  <effectgroup id="camera.pan-down.out" sourceId="camera.pan-down.out" nativePresetVersion="1" fitToEvent="1" transitionFrames="7" transitionRole="out" cameraPreset="18">
+    <name>Camera Pan Down (1)</name>
+    <category>Native transitions</category>
+    <description>Accelerate out of the first shot into the cut.</description>
+    <effect id="kdenlive_camera_motion">
+      <property name="camera_preset">18</property>
+      <property name="native_event_role">outgoing</property>
+    </effect>
+  </effectgroup>
+  <effectgroup id="camera.pan-down.in" sourceId="camera.pan-down.in" nativePresetVersion="1" fitToEvent="1" transitionFrames="27" transitionRole="in" cameraPreset="18">
+    <name>Camera Pan Down (2)</name>
+    <category>Native transitions</category>
+    <description>Glide into the second shot and settle into the original framing.</description>
+    <effect id="kdenlive_camera_motion">
+      <property name="camera_preset">18</property>
+      <property name="native_event_role">incoming</property>
+    </effect>
+  </effectgroup>
+  <effectgroup id="camera.rotate-right.out" sourceId="camera.rotate-right.out" nativePresetVersion="1" fitToEvent="1" transitionFrames="8" transitionRole="out" cameraPreset="19">
+    <name>Camera Rotate Right (1)</name>
+    <category>Native transitions</category>
+    <description>Accelerate out of the first shot into the cut.</description>
+    <effect id="kdenlive_camera_motion">
+      <property name="camera_preset">19</property>
+      <property name="native_event_role">outgoing</property>
+    </effect>
+  </effectgroup>
+  <effectgroup id="camera.rotate-right.in" sourceId="camera.rotate-right.in" nativePresetVersion="1" fitToEvent="1" transitionFrames="19" transitionRole="in" cameraPreset="19">
+    <name>Camera Rotate Right (2)</name>
+    <category>Native transitions</category>
+    <description>Glide into the second shot and settle into the original framing.</description>
+    <effect id="kdenlive_camera_motion">
+      <property name="camera_preset">19</property>
+      <property name="native_event_role">incoming</property>
+    </effect>
+  </effectgroup>
+  <effectgroup id="camera.rotate-left.out" sourceId="camera.rotate-left.out" nativePresetVersion="1" fitToEvent="1" transitionFrames="8" transitionRole="out" cameraPreset="20">
+    <name>Camera Rotate Left (1)</name>
+    <category>Native transitions</category>
+    <description>Accelerate out of the first shot into the cut.</description>
+    <effect id="kdenlive_camera_motion">
+      <property name="camera_preset">20</property>
+      <property name="native_event_role">outgoing</property>
+    </effect>
+  </effectgroup>
+  <effectgroup id="camera.rotate-left.in" sourceId="camera.rotate-left.in" nativePresetVersion="1" fitToEvent="1" transitionFrames="19" transitionRole="in" cameraPreset="20">
+    <name>Camera Rotate Left (2)</name>
+    <category>Native transitions</category>
+    <description>Glide into the second shot and settle into the original framing.</description>
+    <effect id="kdenlive_camera_motion">
+      <property name="camera_preset">20</property>
+      <property name="native_event_role">incoming</property>
+    </effect>
+  </effectgroup>
+</effecttemplates>

@@ -388,7 +388,7 @@ QString RenderRequest::generatePlaylistFile()
     }
     if (projectFolder.exists(filename)) {
         if (KMessageBox::questionTwoActions(nullptr, i18n("File %1 already exists.\nDo you want to overwrite it?", filename), {}, KStandardGuiItem::overwrite(),
-                                            KStandardGuiItem::cancel()) == KMessageBox::PrimaryAction) {
+                                            KStandardGuiItem::cancel()) != KMessageBox::PrimaryAction) {
             return {};
         }
     }

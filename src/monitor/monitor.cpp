@@ -1653,6 +1653,11 @@ void Monitor::slotExtractCurrentFrame(QString frameName, bool addToProject, bool
         QString selectedFile = fileWidget->selectedFile();
         bool useSourceResolution = b != nullptr && b->isChecked();
         if (!selectedFile.isEmpty()) {
+            const QString blocked = pCore->projectItemModel()->overwriteBlockedMessage(selectedFile);
+            if (!blocked.isEmpty()) {
+                KMessageBox::error(this, blocked);
+                return;
+            }
             if (b != nullptr) {
                 KdenliveSettings::setExportframe_usingsourceres(useSourceResolution);
             }

@@ -73,6 +73,10 @@ public:
     /** @brief Returns a list of clips using the given url */
     QStringList getClipByUrl(const QFileInfo &url) const;
 
+    /** @brief Call before writing a file the user named. Returns the error to show when writing to @p path would destroy the source or proxy file of a
+     *  Project Bin clip, or an empty string when it is safe. @p path may be an image sequence pattern such as frame_%05d.png */
+    QString overwriteBlockedMessage(const QString &path) const;
+
     /** @brief Helper to check whether a clip with a given id exists */
     bool hasClip(const QString &binId);
 

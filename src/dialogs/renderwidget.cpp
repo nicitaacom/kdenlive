@@ -1210,6 +1210,12 @@ void RenderWidget::slotPrepareExport2(bool delayedRendering)
     }
 
     QFileInfo info(m_view.out_file->text());
+    // Never offer to overwrite a file the project reads
+    const QString blocked = pCore->projectItemModel()->overwriteBlockedMessage(info.absoluteFilePath());
+    if (!blocked.isEmpty()) {
+        KMessageBox::error(this, blocked);
+        return;
+    }
     if (info.exists()) {
         if (KMessageBox::warningTwoActions(this, i18n("Output file already exists. Do you want to overwrite it?"), {}, KStandardGuiItem::overwrite(),
                                            KStandardGuiItem::cancel()) != KMessageBox::PrimaryAction) {
@@ -2337,6 +2343,11 @@ void RenderWidget::slotStartScript()
     auto *item = static_cast<RenderJobItem *>(m_view.scripts_list->currentItem());
     if (item) {
         QString destination = item->data(1, Qt::UserRole).toString();
+        const QString blocked = pCore->projectItemModel()->overwriteBlockedMessage(destination);
+        if (!blocked.isEmpty()) {
+            KMessageBox::error(this, blocked);
+            return;
+        }
         if (QFile::exists(destination)) {
             if (KMessageBox::warningTwoActions(this, i18n("Output file already exists. Do you want to overwrite it?"), {}, KStandardGuiItem::overwrite(),
                                                KStandardGuiItem::cancel()) != KMessageBox::PrimaryAction) {

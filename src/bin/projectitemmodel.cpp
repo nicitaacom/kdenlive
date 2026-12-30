@@ -39,6 +39,7 @@ SPDX-License-Identifier: GPL-3.0-only OR LicenseRef-KDE-Accepted-GPL
 #include <QJsonObject>
 #include <QMimeData>
 #include <QProgressDialog>
+#include <QRegularExpression>
 #include <QStorageInfo>
 #include <QTemporaryFile>
 
@@ -46,6 +47,48 @@ SPDX-License-Identifier: GPL-3.0-only OR LicenseRef-KDE-Accepted-GPL
 #include <queue>
 #include <qvarlengtharray.h>
 #include <utility>
+
+namespace {
+// The "%05d" or "%d" of an image sequence name
+const QRegularExpression &sequenceCounter()
+{
+    static const QRegularExpression counter(QStringLiteral("%0?\\d*d"));
+    return counter;
+}
+
+// Matches the file names covered by a sequence name such as shot_%05d.png
+QRegularExpression sequenceNames(const QString &fileName)
+{
+    QStringList parts = fileName.split(sequenceCounter());
+    for (QString &part : parts) {
+        part = QRegularExpression::escape(part);
+    }
+    return QRegularExpression(QRegularExpression::anchoredPattern(parts.join(QStringLiteral("\\d+"))));
+}
+
+// Whether writing the file @p output would replace data read by a clip with the source @p source
+bool replacesSource(const QFileInfo &output, const QString &source)
+{
+    const QFileInfo info(source);
+    if (output.absoluteFilePath() == info.absoluteFilePath()) {
+        return true;
+    }
+    if (!output.exists()) {
+        return false;
+    }
+    if (info.exists() && output.canonicalFilePath() == info.canonicalFilePath()) {
+        return true;
+    }
+    // A slideshow reads many files of one folder: "shot_%05d.png" or ".all.png"
+    if (output.absoluteDir().canonicalPath() != info.absoluteDir().canonicalPath()) {
+        return false;
+    }
+    if (info.fileName().startsWith(QLatin1String(".all."))) {
+        return output.suffix() == info.suffix();
+    }
+    return info.fileName().contains(sequenceCounter()) && sequenceNames(info.fileName()).match(output.fileName()).hasMatch();
+}
+} // namespace
 
 ProjectItemModel::ProjectItemModel(QObject *parent)
     : AbstractTreeModel(parent)
@@ -2007,6 +2050,52 @@ QString ProjectItemModel::validateClipInFolder(const QString &folderId, const QS
         return folder->childByHash(clipHash, clipUuid);
     }
     return QString();
+}
+
+QString ProjectItemModel::overwriteBlockedMessage(const QString &path) const
+{
+    if (path.isEmpty()) {
+        return {};
+    }
+    const QFileInfo outputInfo(path);
+    QList<QFileInfo> outputs = {outputInfo};
+    if (outputInfo.fileName().contains(sequenceCounter())) {
+        // An image sequence output replaces every existing file matching its pattern
+        const QRegularExpression names = sequenceNames(outputInfo.fileName());
+        const QFileInfoList files = outputInfo.absoluteDir().entryInfoList(QDir::Files | QDir::Hidden);
+        for (const QFileInfo &file : files) {
+            if (names.match(file.fileName()).hasMatch()) {
+                outputs << file;
+            }
+        }
+    }
+
+    READ_LOCK();
+    for (const auto &item : m_allItems) {
+        auto c = std::static_pointer_cast<AbstractProjectItem>(item.second.lock());
+        if (c->itemType() != AbstractProjectItem::ClipItem) {
+            continue;
+        }
+        auto clip = std::static_pointer_cast<ProjectClip>(c);
+        QStringList sources = {clip->clipUrl().section(QStringLiteral("?begin="), 0, 0)};
+        const QString proxy = clip->getProducerProperty(QStringLiteral("kdenlive:proxy"));
+        if (proxy.length() > 2) {
+            sources << proxy;
+        }
+        for (const QString &source : std::as_const(sources)) {
+            if (source.isEmpty()) {
+                continue;
+            }
+            for (const QFileInfo &output : std::as_const(outputs)) {
+                if (replacesSource(output, source)) {
+                    return i18n("Writing to this file is blocked:\n%1\n\nThe clip \"%2\" in the Project Bin uses it. Writing over it would destroy that "
+                                "clip. Choose another file name.",
+                                output.absoluteFilePath(), clip->name());
+                }
+            }
+        }
+    }
+    return {};
 }
 
 bool ProjectItemModel::urlExists(const QString &path) const

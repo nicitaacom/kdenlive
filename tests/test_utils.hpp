@@ -97,6 +97,9 @@ public:
 
     static QString createProducerWithSound(Mlt::Profile &prof, std::shared_ptr<ProjectItemModel> binModel, int length = 10);
 
+    /** @brief Adds a bin clip reading the file at @p path */
+    static QString createFileProducer(Mlt::Profile &prof, const QString &path, std::shared_ptr<ProjectItemModel> binModel);
+
     static QString createTextProducer(Mlt::Profile &prof, std::shared_ptr<ProjectItemModel> binModel, const QString &xmldata, const QString &clipname,
                                       int length = 10);
 

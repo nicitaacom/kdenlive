@@ -5,6 +5,8 @@ SPDX-License-Identifier: GPL-3.0-only OR LicenseRef-KDE-Accepted-GPL
 */
 
 #include "cliptranscode.h"
+#include "bin/projectitemmodel.h"
+#include "core.h"
 #include "kdenlivesettings.h"
 
 #include <QFontDatabase>
@@ -144,6 +146,17 @@ void ClipTranscode::slotStartTransCode()
     QString extension = params.section(QStringLiteral("%1"), 1, 1).section(QLatin1Char(' '), 0, 0);
     QString s_url = source_url->url().toLocalFile();
     bool mltEncoding = s_url.endsWith(QLatin1String(".mlt")) || s_url.endsWith(QLatin1String(".kdenlive"));
+
+    const QString blocked = pCore->projectItemModel()->overwriteBlockedMessage(destination + extension);
+    if (!blocked.isEmpty()) {
+        KMessageBox::error(this, blocked);
+        if (m_automaticMode) {
+            // inform caller that we aborted
+            Q_EMIT transcodedClip(source_url->url(), QUrl());
+            close();
+        }
+        return;
+    }
 
     if (QFile::exists(destination + extension)) {
         if (destination + extension == s_url) { // If the source and destination are the same, ffmpeg will fail

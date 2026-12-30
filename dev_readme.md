@@ -64,6 +64,16 @@ test applications with `PULSE_SINK=kdenlive_codex_test SDL_AUDIODRIVER=dummy`.
 Never change the user's default sink, master volume, or running application's
 streams. Rendering to files and decoding PCM do not require speaker playback.
 
+## Output files named by the user
+
+Rendering, saved render scripts, transcoding, frame export and generated clips
+all call `ProjectItemModel::overwriteBlockedMessage(path)` before they create the
+file. A path holding the source or proxy file of a Project Bin clip shows an
+error with no overwrite choice. This includes symlinks, image sequences and the
+extra names made by guide or audio track export. A new feature that saves a media
+file makes the same call. Coverage is `[RenderOverwrite]` in
+`tests/rendermodeltest.cpp`.
+
 ## Timeline, captions and clip tools
 
 The docked **Timeline** tab sits to the left of **Sequence** when the timeline

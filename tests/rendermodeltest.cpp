@@ -9,6 +9,45 @@
 #include "renderpresets/renderpresetmodel.hpp"
 #include "renderpresets/renderpresetrepository.hpp"
 
+#include <QImage>
+#include <QTemporaryDir>
+
+TEST_CASE("Writing over a file used by the Project Bin is blocked", "[RenderOverwrite]")
+{
+    auto binModel = pCore->projectItemModel();
+    binModel->clean();
+    std::shared_ptr<DocUndoStack> undoStack = std::make_shared<DocUndoStack>(nullptr);
+    pCore->setCurrentProfile(QStringLiteral("dv_pal"));
+    KdenliveDoc document(undoStack);
+    pCore->projectManager()->testSetDocument(&document);
+
+    QTemporaryDir dir;
+    QImage image(32, 32, QImage::Format_RGB32);
+    image.fill(Qt::red);
+    const QString source = dir.filePath(QStringLiteral("shot_00001.png"));
+    const QString unused = dir.filePath(QStringLiteral("unused.png"));
+    REQUIRE(image.save(source));
+    REQUIRE(image.save(unused));
+
+    KdenliveTests::createFileProducer(pCore->getProjectProfile(), source, binModel);
+
+    CHECK_FALSE(binModel->overwriteBlockedMessage(source).isEmpty());
+    // The same file reached through a symlink or an image sequence name
+    const QString link = dir.filePath(QStringLiteral("link.png"));
+    REQUIRE(QFile::link(source, link));
+    CHECK_FALSE(binModel->overwriteBlockedMessage(link).isEmpty());
+    CHECK_FALSE(binModel->overwriteBlockedMessage(dir.filePath(QStringLiteral("shot_%05d.png"))).isEmpty());
+
+    CHECK(binModel->overwriteBlockedMessage(unused).isEmpty());
+    CHECK(binModel->overwriteBlockedMessage(dir.filePath(QStringLiteral("new.png"))).isEmpty());
+    CHECK(binModel->overwriteBlockedMessage(dir.filePath(QStringLiteral("new_%05d.png"))).isEmpty());
+    QDir(dir.path()).mkdir(QStringLiteral("other"));
+    CHECK(binModel->overwriteBlockedMessage(dir.filePath(QStringLiteral("other/shot_00001.png"))).isEmpty());
+
+    binModel->clean();
+    pCore->projectManager()->closeCurrentDocument(false, false);
+}
+
 TEST_CASE("Basic tests of the render preset model", "[RenderPresets]")
 {
 

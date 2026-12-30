@@ -31,6 +31,20 @@ QString KdenliveTests::createProducer(Mlt::Profile &prof, std::string color, std
     return binId;
 }
 
+QString KdenliveTests::createFileProducer(Mlt::Profile &prof, const QString &path, std::shared_ptr<ProjectItemModel> binModel)
+{
+    std::shared_ptr<Mlt::Producer> producer = std::make_shared<Mlt::Producer>(prof, path.toUtf8().constData());
+    REQUIRE(producer->is_valid());
+
+    QString binId = QString::number(binModel->getFreeClipId());
+    auto binClip = ProjectClip::construct(binId, QIcon(), binModel, producer);
+    Fun undo = []() { return true; };
+    Fun redo = []() { return true; };
+    REQUIRE(binModel->addItem(binClip, binModel->getRootFolder()->clipId(), undo, redo));
+
+    return binId;
+}
+
 QString KdenliveTests::createProducerWithSound(Mlt::Profile &prof, std::shared_ptr<ProjectItemModel> binModel, int length)
 {
     // std::shared_ptr<Mlt::Producer> producer = std::make_shared<Mlt::Producer>(prof, QFileInfo(QCoreApplication::applicationDirPath()  +

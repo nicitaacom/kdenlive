@@ -5,6 +5,7 @@ SPDX-License-Identifier: GPL-3.0-only OR LicenseRef-KDE-Accepted-GPL
 */
 
 #include "generators.h"
+#include "bin/projectitemmodel.h"
 #include "core.h"
 #include "doc/kthumb.h"
 #include "kdenlivesettings.h"
@@ -191,6 +192,11 @@ QUrl Generators::getSavedClip(QString clipFolder)
     QUrl url = fd.selectedUrls().constFirst();
 
     if (url.isValid()) {
+        const QString blocked = pCore->projectItemModel()->overwriteBlockedMessage(url.toLocalFile());
+        if (!blocked.isEmpty()) {
+            KMessageBox::error(this, blocked);
+            return QUrl();
+        }
         Mlt::Tractor trac(pCore->getProjectProfile());
         Mlt::Playlist playlist(pCore->getProjectProfile());
         m_producer->set("length", m_timePos->getValue());

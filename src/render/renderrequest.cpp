@@ -258,6 +258,18 @@ std::vector<RenderRequest::RenderJob> RenderRequest::process()
         }
     }
 
+    // Guide sections, audio tracks and image sequences add their own output names, so check each one
+    for (const RenderJob &job : jobs) {
+        const QString blocked = pCore->projectItemModel()->overwriteBlockedMessage(job.outputFile);
+        if (!blocked.isEmpty()) {
+            addErrorMessage(blocked);
+            for (const RenderJob &discarded : jobs) {
+                QFile::remove(discarded.playlistPath);
+            }
+            return {};
+        }
+    }
+
     return jobs;
 }
 
@@ -385,6 +397,11 @@ QString RenderRequest::generatePlaylistFile()
     }
     if (!filename.endsWith(fileExtension)) {
         filename.append(fileExtension);
+    }
+    const QString blocked = pCore->projectItemModel()->overwriteBlockedMessage(projectFolder.absoluteFilePath(filename));
+    if (!blocked.isEmpty()) {
+        addErrorMessage(blocked);
+        return {};
     }
     if (projectFolder.exists(filename)) {
         if (KMessageBox::questionTwoActions(nullptr, i18n("File %1 already exists.\nDo you want to overwrite it?", filename), {}, KStandardGuiItem::overwrite(),
